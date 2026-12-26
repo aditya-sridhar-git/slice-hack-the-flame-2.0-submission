@@ -1,0 +1,157 @@
+"""Which kind of fact a question wants, and whether a passage states it: a birth date, the year something opened, the day a version came out.
+
+Pages often repeat the words of a question without answering it, so this looks for the fact itself."""
+from __future__ import annotations
+
+import re
+
+from collections import Counter
+from datetime import date
+
+from .rank import states_date_of, versions
+from .trust import OFFICIAL, written_date
+
+_YEAR = r"(?<![\d.,])(?:1[0-9]|20)\d\d(?!\d|,\d|\.\d)"
+_MONTH = r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?"
+_BIRTH = re.compile(rf"\bborn\b[^.\n]{{0,70}}?{_YEAR}|\bborn\b[\s:|*]{{1,6}}[^\n]{{0,60}}?{_YEAR}|\b(?:date|year) of birth\b.{{0,30}}?{_YEAR}"
+                    rf"|(?:\(|\b)(?:[^()\n]{{0,80}}?[;,] )?(?:\d{{1,2}} )?(?:{_MONTH} )?(?:\d{{1,2}},? )?{_YEAR}\s?[\u2013\u2014-]\s?(?:\d{{1,2}} )?(?:{_MONTH} )?(?:\d{{1,2}},? )?{_YEAR}\)", re.I)
+_ASKS_BIRTH = re.compile(r"\bbirth\s?(?:year|date|day|place)?\b|\bborn\b|\bdate of birth\b", re.I)
+_ASKS_WHEN = re.compile(r"\b(?:years?|dates?|when|day)\b", re.I)
+_EVENTS = [(re.compile(asked, re.I), found) for asked, found in (
+    (r"\b(?:opened|opening|opens|inaugurat\w+)\b", r"\b(?:open(?:ed|ing|s)?|inaugurat\w+)\b"),
+    (r"\b(?:found(?:ed|ing|ation)|establish(?:ed|ment))\b", r"\b(?:found(?:ed|ing)|establish(?:ed|ment))\b"),
+    (r"\blaunch(?:ed|es)?\b", r"\blaunch(?:ed|es)?\b"),
+    (r"\bdedicat(?:ed|ion)\b", r"\bdedicat(?:ed|ion)\b"),
+    (r"\b(?:completed|completion)\b", r"\b(?:completed|completion)\b"))]
+_RELEASE = re.compile(r"\breleas\w*\b", re.I)
+
+
+class Fact:
+    """What one question wants to know. `states` says whether a text gives it."""
+
+    def __init__(self, query: str, version: str | None = None):
+        self.kind, self.version, self._event = "", version, None
+        if _ASKS_BIRTH.search(query):
+            self.kind = "birth"
+        elif version and _RELEASE.search(query):
+            self.kind = "release"
+        elif _ASKS_WHEN.search(query) and (event := next((found for asked, found in _EVENTS if asked.search(query)), None)):
+            self.kind = "event"
+            self._event = re.compile(rf"{event}(?:[^.]|\.(?=\s?\d)){{0,90}}?{_YEAR}|{_YEAR}[^.\n]{{0,60}}?{event}", re.I)
+
+    def __bool__(self) -> bool:
+        return bool(self.kind)
+
+    def states(self, text: str) -> bool:
+        if self.kind == "birth":
+            return bool(_BIRTH.search(text))
+        if self.kind == "release":
+            return states_date_of(self.version, text)
+        return bool(self._event and self._event.search(text))
+
+    def page_states(self, slices: list) -> bool:
+        """A biography gives the birth at its start; further down, a birth is somebody else's."""
+        return any(self.states(s.content) for s in (slices[:8] if self.kind == "birth" else slices) if not s.user)
+
+    def passage(self, slices: list, order: list[int]) -> int | None:
+        found = [i for i, s in enumerate(slices) if not s.user and self.states(s.content)]
+        if not found:
+            return None
+        if self.kind == "birth":  # The page's own subject comes first on it.
+            return found[0]
+        place = {i: n for n, i in enumerate(order)}
+        return min(found, key=lambda i: (slices[i].kind == "table" and self.kind == "release", place.get(i, len(order)), i))
+
+
+def one_version(*texts: str) -> str | None:
+    """The version a question turned out to be about, if a text names exactly one."""
+    return next((v[0] for t in texts if len(v := versions(t)) == 1), None)
+
+
+def names_subject(title: str, wanted: str) -> bool:
+    """Whether a reference article is about what is wanted: "John A. Roebling - Wikipedia" when Roebling was named, not another engineer."""
+    name = re.sub(r"\s*\([^)]*\)", "", re.split(r"\s[|\u2013\u2014-]\s", title)[0])
+    words = [w for w in re.findall(r"[^\W\d_]+", name.lower()) if len(w) > 2 and w not in ("the", "and")]
+    return bool(words) and words[-1] in re.findall(r"[^\W\d_]+", wanted.lower())
+
+
+def product_of(query: str) -> str:
+    """The name in "previous to newest Acme DB 3.x minor series as of June 2025": Acme DB."""
+    m = re.search(r"\b(?:newest|latest|most recent)\s+(.{2,60}?)\s+(?:\d+\.x\b|(?:first|initial|major|minor|stable|feature|release)\b|series\b)", query, re.I)
+    return m[1].strip() if m else ""
+
+
+def about_version(version: str, title: str, url: str) -> int:
+    """How closely a page is about one version: 0 its own page, 1 a page on many versions, 2 a page on another version or a trial release."""
+    base = re.sub(r"\.0$", "", version)
+    if re.search(r"\b(?:rc|beta|alpha|preview)[\s.-]?\d*\b", f"{title} {url.rsplit('/', 2)[-2:]}", re.I):
+        return 2
+    named = versions(title)
+    if not named and (m := re.search(r"(\d+)[_.-](\d+)(?:[_.-](\d+))?(?:\.\w+)?/?$", url)):
+        named = [".".join(p for p in m.groups() if p)]
+    if not named:
+        return 1
+    return 0 if any(re.sub(r"\.0$", "", n) == base or n == base for n in named) else 2
+
+
+def reputable(host: str) -> bool:
+    """Official sites and the standard reference works, as opposed to pages that anybody may have written."""
+    return bool(OFFICIAL.search(host) or re.search(r"(?:^|\.)(?:wikipedia\.org|britannica\.com|thecanadianencyclopedia\.ca)$", host))
+
+
+_ANY_DAY = re.compile(rf"\b(?:19|20)\d\d-\d\d-\d\d\b|\b\d{{1,2}} {_MONTH},? (?:19|20)\d\d\b|\b{_MONTH} \d{{1,2}}(?:st|nd|rd|th)?,? (?:19|20)\d\d\b", re.I)
+
+
+def _day(text: str) -> str | None:
+    return text if re.fullmatch(r"\d{4}-\d\d-\d\d", text) else written_date(text)
+
+
+def series_asked(query: str, texts: list[str], today: str | None = None) -> str | None:
+    """The newest series, or the one before it, on the day that counts, from the release lists themselves.
+
+    "Newest 3.x series as of January 2025" is a matter of comparing dates, which a model sometimes gets wrong. Only answers from a list
+    that dates first releases (3.4.0, or 3.4) and has no gap between the two newest series."""
+    if not re.search(r"\b(?:newest|latest|most recent)\b", query, re.I) or re.search(r"\bLTS\b|long[- ]term|\bpatch\b", query, re.I) or not re.search(r"\bseries\b|\d\.x\b", query, re.I):
+        return None
+    limit = today or date.today().isoformat()
+    if m := re.search(r"\bas of\b(.{4,30})", query, re.I):
+        if not (d := _ANY_DAY.search(m[1])) or not (day := _day(d[0])):
+            return None
+        limit = day
+    major = re.search(r"\b(\d+)\.x\b", query)
+    votes: Counter = Counter()
+    for text in texts:
+        first: dict[tuple[int, int], str] = {}
+        lines = [x for x in text.split("\n") if x.strip()]
+        # "8.3.0" on one line and "Released: 23 Nov 2023" on the next belong together.
+        lines = [f"{a} {b}" if len(versions(a)) == 1 and len(a) < 60 and not _ANY_DAY.search(a) and _ANY_DAY.search(b) and not versions(b) else a for a, b in zip(lines, [*lines[1:], ""])]
+        for line in lines:
+            days, named = _ANY_DAY.findall(line), versions(line)
+            if not days or len(named) != 1 or re.search(r"\d[.-]?(?:rc|beta|alpha|preview)|\b(?:rc|beta|alpha|preview)\d*\b", line, re.I):
+                continue
+            part = [int(x) for x in named[0].split(".")]
+            if (len(part) == 2 or part[2] == 0) and (not major or part[0] == int(major[1])) and (day := min(filter(None, map(_day, days)), default=None)):  # Beside the release, a row may give the end of support, which is later.
+                first.setdefault((part[0], part[1]), day)
+        out = sorted(v for v, day in first.items() if day <= limit)
+        if len(out) >= 2 and out[-1][0] == out[-2][0] and out[-1][1] == out[-2][1] + 1:
+            votes[(out[-2], out[-1])] += 1
+    top = votes.most_common(2)
+    if not top or len(top) == 2 and top[0][1] == top[1][1]:  # Lists that contradict each other settle nothing.
+        return None
+    best = top[0][0]
+    before = re.search(r"\b(?:previous|prior|before|second)\b", query, re.I)
+    return "{}.{}".format(*best[0 if before else 1])
+
+
+def same_page_of(version: str, urls: list[str], limit: int = 4) -> list[str]:
+    """The address of this version's own page, from the address of another version's: /blog/go1.23 -> /blog/go1.24, /3_49_0.html -> /3_50_0.html."""
+    part = version.split(".")
+    out: list[str] = []
+    for u in urls:
+        m = re.search(r"(?<![\d._-])(\d{1,2})([._-])(\d{1,2})(?:\2(\d{1,2}))?(?=(?:\.\w+)?/?$|-released/?$)", u)
+        if not m or m[1] != part[0] or re.search(r"/(?:19|20)\d\d/", u):  # A dated address has no twin.
+            continue
+        wanted = m[2].join([*part[:2], *(["0"] if m[4] else [])])
+        if (v := u[:m.start()] + wanted + u[m.end():]) not in urls and v not in out:
+            out.append(v)
+    return out[:limit]

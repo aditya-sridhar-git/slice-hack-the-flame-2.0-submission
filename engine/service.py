@@ -15,6 +15,7 @@ from urllib.parse import urljoin, urlsplit
 
 from .clean import Block, Cleaned, clean_html, is_live_instruction, looks_like_instruction, split_sentences, squash
 from .contracts import Account, EngineError, FindRequest, InspectRequest, OpenRequest, add_warning, clip
+from .facts import Fact, about_version, names_subject, one_version, product_of, reputable, same_page_of, series_asked
 from .fetch import Fetched, Fetcher
 from .llm import Gemini, LLMUnavailable
 from .rank import keyword_rank, merge, named_tables, rows_asked, subject_table, subject_tables, terms, vector_rank
@@ -180,6 +181,7 @@ class Engine:
         self.hints: OrderedDict[str, tuple[int, str]] = OrderedDict()  # url + query -> (place, what the role needs)
         self.seen_urls: OrderedDict[str, set[str]] = OrderedDict()  # Open-web results -> words of the question that found them.
         self.trace: list[dict] = []
+        self.version: OrderedDict[str, str] = OrderedDict()  # question -> the one version it turned out to be about
 
     async def prepare(self) -> None:
         """Everything slow that can be done before the first question."""
@@ -319,8 +321,8 @@ class Engine:
         self.trace.append({"site_search": page.url, "status": page.status, "type": page.content_type, "body": page.text[:3000]})
         return parse_site_results(page) if page.status < 400 else []
 
-    async def find(self, req: FindRequest) -> dict:
-        end = time.monotonic() + FIND_SECONDS
+    async def find(self, req: FindRequest, end: float = 0, corrected: tuple[str, list[str]] | None = None) -> dict:
+        end = end or time.monotonic() + FIND_SECONDS
         left = lambda: end - time.monotonic()
         max_age = req.freshness.max_age_days if req.freshness else None
         if req.source:
@@ -349,7 +351,7 @@ class Engine:
         needs, extra = await self.roles.plan(req.query, req.role, 5 if req.source else 2)
         if not req.role and not req.source:
             seen = await first
-            needs, extra = await self.roles.resolve(req.query, [clip(f"- {h.title} ({urlsplit(h.url).hostname}): {h.snippet}", 420) for h in seen[:8] if not looks_like_instruction(h.snippet)])
+            needs, extra = corrected or await self.roles.resolve(req.query, [clip(f"- {h.title} ({urlsplit(h.url).hostname}): {h.snippet}", 420) for h in seen[:8] if not looks_like_instruction(h.snippet)])
         plain = " ".join(terms(req.query)[:6])
         # A site's own search is free and literal, so also try the bare words and the role itself.
         more = [f"{plain} {req.role}", plain, *(f"{plain} {w}" for w in terms(req.role)[:6])] if req.source and req.role else [plain] if req.source and plain != req.query.lower() else []
@@ -362,7 +364,9 @@ class Engine:
         # One slow search must not use up the time needed to read the pages.
         also = [asyncio.create_task(c) for c in [*(search(q) for q in [*extra, *more]), *([search(q, own) for q in own_searches] if own else []), *([search(extra[0], original_site)] if original_site else []),
                                                          # General knowledge: the encyclopedia is often missing from a web search.
-                                                         *([search(req.query, "en.wikipedia.org")] if general else [])]]
+                                                         *([search(req.query, "en.wikipedia.org")] if general else []),
+                                                         # The person behind a description has an article of their own.
+                                                         *([search(extra[0], "en.wikipedia.org")] if general and extra and Fact(req.query).kind == "birth" else [])]]
         if also:
             await asyncio.wait(also, timeout=max(1, left() - 9.5))
         lists = [found, *(t.result() for t in also if t.done())]
@@ -384,6 +388,12 @@ class Engine:
                 hits.setdefault(k, h)
                 base[k] = base.get(k, 0) + 1 / (8 + place) + (0.5 if hs is exact else 0)
         guessed: list[str] = []
+        about = one_version(*extra[:1], needs, req.query) if not (req.role or req.source) else None
+        if about and Fact(req.query, about):
+            for u in same_page_of(about, [*(hits[k].url for k in sorted(hits, key=lambda k: -base[k])[:14]), *(u for u in self.seen_urls if original_site and same_owner(urlsplit(u).hostname or "", original_site))]):
+                hits.setdefault(canonical(u), Hit(u))
+                base[canonical(u)] = max(base.get(canonical(u), 0), 0.2)
+                guessed.append(canonical(u))
         if needs and not req.role:
             # Pages seen for a closely related question count too: this year's file leads to last year's.
             asked = set(terms(req.query))
@@ -480,11 +490,22 @@ class Engine:
                 else:
                     t.cancel()
         site = lambda k: urlsplit(docs[k].url).hostname or ""
+        maker = original_site or own_site(req.query, found) or ""  # Its own release list counts double.
+        if not (req.role or req.source or corrected) and left() > 7.5 and (right := series_asked(req.query, [t for k in order if k in docs and k not in unread for t in [docs[k].text] * (2 if maker and same_owner(site(k), maker) else 1)])) \
+                and re.sub(r"\.0$", "", about or "") != right and (about or product_of(req.query)):
+            # The release list says another version was the newest that day, or nothing else could tell: search again for that one.
+            if not about:
+                name = product_of(req.query)
+                return await self.find(req, end, (f"{name} {right}: the day it was first released", [f"{name} {right} released announcement", f"{name} {right} release notes"]))
+            swap = lambda t: re.sub(rf"(?<![\d.]){re.escape(about)}(?![\d.]*\d)", right, t)
+            return await self.find(req, end, (swap(needs), [swap(x) for x in extra]))
         order = [k for k in order if not (k in translated and translated[k] in docs and translated[k] not in unread | slow)]
         order = [k for k in order if not (k in guessed and k in unread | slow and k in translated.values())]
         order = [k for k in order if k in docs and not any(w["code"] == "not_found" for w in docs[k].warnings)]
         twin: set[tuple[str, str]] = set()  # /limits/ and /limits/index.md are one page.
         order = [k for k in order if not ((p := (site(k), re.sub(r"/index\.\w+$|/$", "", urlsplit(docs[k].url).path) + urlsplit(docs[k].url).query)) in twin or twin.add(p))]
+        article: set[str] = set()  # The encyclopedia serves one article under many names.
+        order = [k for k in order if not (site(k).endswith(".wikipedia.org") and ((t := f"{site(k)}|{docs[k].title}") in article or article.add(t)))]
         same: set[str] = set()  # One page can be linked under several addresses.
         order = [k for k in order if not ((p := docs[k].text or k) in same or same.add(p))]
 
@@ -546,6 +567,36 @@ class Engine:
         final = [order[i] for i, _ in ranked] + [k for k in order if k not in reasons]
         # An agent will read the first result, so it must be a page we could open; previews of a site come after the real one.
         final.sort(key=lambda k: 1.5 * (k in unread) + (k in slow) + 2 * bool(PREVIEW.search(site(k) + ".")) + 4 * (k not in reasons))
+        # A page that states the fact asked for, a birth date or the day of a release, comes before one that only talks about the subject.
+        if about:
+            self.version[req.query] = about
+            while len(self.version) > 2000:
+                self.version.popitem(last=False)
+        fact = Fact(req.query, about) if not (req.role or req.source) else None
+        gives = {k for k in final if k not in unread | slow and fact.page_states(docs[k].slices)} if fact else set()
+        if gives and fact.kind == "release":
+            publisher = original_site or own_site(req.query, found) or ""
+            theirs = lambda k: bool(publisher) and same_owner(site(k), publisher)
+            close = {k: about_version(about, docs[k].title, docs[k].url) for k in final}
+            foreign = lambda k: english_edition(docs[k].url) is not None and not re.match(r"/en\b", urlsplit(docs[k].url).path)
+            final.sort(key=lambda k: (k not in gives, close[k] == 2, not theirs(k), foreign(k), close[k]))
+            # One page per title: the same release notes are kept in the documentation of every later version.
+            titles: set[str] = set()
+            alone = [k for k in final if (k in gives or theirs(k) and close[k] == 0 and k not in unread | slow) and close[k] < 2 and not ((t := f"{site(k).removeprefix('www.')}|{docs[k].title.lower()}") in titles or titles.add(t))]
+            final = ([k for k in alone if not foreign(k)] or alone or final)[:3 if alone else None]
+        elif gives:
+            # Many pages repeat a year; an official or reference work is the one to cite.
+            final.sort(key=lambda k: (k not in gives, k not in reasons, not (reputable(site(k)) and names_subject(docs[k].title, want if fact.kind == "event" else " ".join([needs, *extra])))))
+        if own and len(ranked) > 1 and re.match(r"(?:blog|news)\.", site(final[0])):
+            # The maker's documentation states what holds today; a post on its blog states what held that day.
+            manual = next((k for k in final[1:4] if k in reasons and k not in unread | slow and re.match(r"(?:docs?|developers?|support|help)\.", site(k)) and same_owner(site(k), site(final[0]))), None)
+            if manual:
+                final.sort(key=lambda k: k != manual)
+        if not (req.role or req.source) and re.search(r"\bfront matter\b|\bproceedings\b", req.query, re.I):
+            # The volume itself, known by its cover and its chairs' message, and not an article about the conference.
+            # A volume is a big file; one still on its way is known by its title.
+            volume = lambda k: k not in unread and bool(re.search(r"\bproceedings of the\b", f"{docs[k].title} {hits[k].title} {docs[k].text[:4000]}", re.I)) and (k in slow and docs[k].url.lower().endswith(".pdf") or k not in slow and re.search(r"\bmessage from the\b.{0,30}\bchairs?\b", docs[k].text[:60000], re.I | re.S) is not None)
+            final.sort(key=lambda k: not volume(k))
         # Asked for a table, a page whose table has the subject's row comes before pages about the subject.
         holds = lambda k: k in row_in and (k in reasons or not ranked) and k not in unread | slow
         # Among those the publisher comes first, then the encyclopedia, then sites that copy either.
@@ -624,6 +675,10 @@ class Engine:
             # "When was it released" is usually answered in the first lines of an announcement.
             if picked and not sure and DATED.search(req.query) and 0 not in picked[:3] and slices[0].tokens <= 330 and ANY_DATE.search(slices[0].content):
                 picked = [picked[0], 0, *picked[1:]]
+            fact = Fact(req.query, self.version.get(req.query)) if not sure and "the reader's role is" not in need else None
+            best_ = (picked or order)[:1]
+            if fact and best_ and not fact.states(slices[best_[0]].content) and (i := fact.passage(slices, order)) is not None:
+                picked = [i, *(j for j in picked if j != i)]  # The passage that states the fact asked for.
             order = picked + [i for i in order if i not in set(picked)]
             # A section headed with the very thing asked about belongs in the answer, beside sections on its siblings.
             asked = set(terms(req.query))

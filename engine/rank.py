@@ -124,11 +124,11 @@ def subject_tables(query: str, tables: list[tuple[int, str, str]], page: str = "
     More than one number means parts of one long table. Judged by the rows, since "final standings" may be headed "Tournament ranking"."""
     years = set(re.findall(r"\b(?:19|20)\d\d\b", query))
     called = _CALLED.search(query)
-    counted = re.search(r"\b(medals?|goals?)\b", query, re.I)
+    counted = re.search(r"\b(medals?|goals?|population)\b", query, re.I)
     if not called and not (counted and years):
         return []
     asked = {_stem(w) for w in terms(query)}
-    kind = {_stem(w) for w in terms(called[0])} if called else {"medal"} if counted[1].lower().startswith("medal") else {"standing"}
+    kind = {_stem(w) for w in terms(called[0])} if called else {"medal"} if counted[1].lower().startswith("medal") else {"population"} if counted[1].lower() == "population" else {"standing"}
     names = {_stem(w) for w in terms(" ".join(re.findall(r"\b[A-Z][\w'-]+", query)))}
     fits: dict[str, list[tuple[int, set[str]]]] = {}
     score: dict[str, tuple] = {}
@@ -137,6 +137,8 @@ def subject_tables(query: str, tables: list[tuple[int, str, str]], page: str = "
         if years and not years & set(re.findall(r"\b(?:19|20)\d\d\b", f"{page} {title}")):
             continue
         said = (about | _SAME) if about & _SAME else about
+        if kind == {"population"}:  # Often named only in the column names.
+            said = said | {_stem(w) for w in terms(" ".join(content.split("\n")[:5]))}
         if not kind - {"final", "overall", "full"} <= said:
             continue
         if re.search(r"\bgroups?\b", title, re.I) and "group" not in asked:  # One group's table does not count the later rounds.

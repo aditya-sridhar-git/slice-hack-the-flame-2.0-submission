@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from urllib.parse import urljoin, urlsplit
 
+from html import unescape
+
 import httpx
 import pypdfium2
 from selectolax.lexbor import LexborHTMLParser
@@ -58,6 +60,15 @@ def pdf_text(data: bytes) -> str:
         else:
             out.append(line)
     return "\n".join(out)
+
+
+def forwards_to(url: str, html: str) -> str | None:
+    """Where a stub page sends its visitors with a refresh tag ("Click here to be redirected"), if it stays on the same host."""
+    if len(html) > 4000 or not (tag := re.search(r"<meta\b[^>]*http-equiv=[\"']?refresh\b[^>]*>", html, re.I)):
+        return None
+    to = re.search(r"content=[\"']?\s*([0-5])(?:\.\d+)?\s*[;,]\s*url=\s*[\"']?([^\"'>\s]+)", tag[0], re.I)
+    onward = urljoin(url, unescape(to[2])).split("#")[0] if to else None
+    return onward if onward and onward != url and urlsplit(onward).hostname == urlsplit(url).hostname else None
 
 
 async def resolve(host: str) -> list[str]:
@@ -140,6 +151,9 @@ class Fetcher:
                             text = await asyncio.get_running_loop().run_in_executor(self.workers, pdf_text, bytes(body))
                             return Fetched(url, r.status_code, "application/pdf", text, partial, round((time.monotonic() - started) * 1000))
                         text = bytes(body[:MAX_BYTES]).decode(r.charset_encoding or "utf-8", "replace")
+                        if method == "GET" and allowed_host is None and r.status_code == 200 and (onward := forwards_to(url, text)):
+                            url = onward  # Checked like any other address at the start of the loop.
+                            continue
                         return Fetched(url, r.status_code, ctype, text, partial, round((time.monotonic() - started) * 1000))
                     finally:
                         await r.aclose()
