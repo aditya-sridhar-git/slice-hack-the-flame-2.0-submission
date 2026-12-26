@@ -72,7 +72,8 @@ def create_app(engine: Engine | None = None, trace_file: Path | None = None) -> 
             items.pop()
         if trace_file:
             seen = req.model_dump(exclude={"account"}) | {"has_account": req.account is not None}
-            line = {"at": time.strftime("%H:%M:%S"), "path": path, "ms": round((time.monotonic() - started) * 1000), "request": seen, "reply": body, "trace": engine.trace[:]}
+            line = {"at": time.strftime("%H:%M:%S"), "path": path, "ms": round((time.monotonic() - started) * 1000), "request": seen, "reply": body, "trace": engine.trace[:],
+                    "gemini": dict(getattr(engine.llm, "sent", {}))}  # Requests sent since the start, so the last line has the total of a run.
             engine.trace.clear()
             with trace_file.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(line, ensure_ascii=False) + "\n")

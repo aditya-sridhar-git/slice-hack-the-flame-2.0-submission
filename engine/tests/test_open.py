@@ -82,10 +82,11 @@ async def test_a_table_from_another_section_or_a_huge_one_is_not_added():
         assert "Usage is billed" in got["content"] and "stray" not in got["content"]
 
 
-async def test_vectors_are_only_asked_for_when_a_page_has_more_passages_than_gemini_reads():
+async def test_vectors_are_only_asked_for_when_gemini_chose_no_passage():
     from .helpers import FakeLLM
-    for parts, used in ((10, False), (30, True)):
-        asked = []
-        e = engine({U: page("".join(f"<h2>Part {i}</h2><p>Text {i}. {LONG}</p>" for i in range(parts)))}, llm=FakeLLM(lambda p: {"best": [0]}, lambda t: asked.append(t) or [1.0, 0.0]))
-        await e.inspect(ask("text"))
-        assert bool(asked) == used
+    for parts in (10, 30):
+        for best, used in (([0], False), ([], True)):
+            asked = []
+            e = engine({U: page("".join(f"<h2>Part {i}</h2><p>Text {i}. {LONG}</p>" for i in range(parts)))}, llm=FakeLLM(lambda p: {"best": best}, lambda t: asked.append(t) or [1.0, 0.0]))
+            await e.inspect(ask("text"))
+            assert bool(asked) == used

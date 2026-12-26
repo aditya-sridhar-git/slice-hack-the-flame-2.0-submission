@@ -14,3 +14,4 @@ for line in open(sys.argv[1], encoding="utf-8"):
         print("  warnings", r["warnings"])
     else: print("  ", json.dumps(r, ensure_ascii=False)[:n])
     for t in d["trace"]: print("  site:", t["site_search"], t["status"], t["type"], t["body"][:n])
+print("\nGemini requests in this run:", d.get("gemini", "not recorded"))

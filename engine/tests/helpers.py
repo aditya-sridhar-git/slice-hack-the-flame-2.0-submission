@@ -49,15 +49,16 @@ class FakeTavily:
 class FakeLLM:
     """No vectors unless given; answers JSON prompts with `reply(prompt)`."""
     def __init__(self, reply=None, vector=None):
-        self.reply, self.vector, self.calls = reply, vector, 0
+        self.reply, self.vector, self.calls, self.shared = reply, vector, 0, []
 
-    async def json(self, prompt, schema, seconds):
+    async def json(self, prompt, schema, seconds, share=""):
         self.calls += 1
+        self.shared.append(share)
         if self.reply is None:
             raise LLMUnavailable("off")
         return self.reply(prompt)
 
-    async def embed(self, texts, kind, seconds):
+    async def embed(self, texts, kinds, seconds):
         if self.vector is None:
             raise LLMUnavailable("off")
         return [self.vector(t) for t in texts]

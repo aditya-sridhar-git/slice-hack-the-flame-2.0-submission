@@ -180,6 +180,7 @@ class Engine:
         self.vectors: OrderedDict[str, list[float]] = OrderedDict()
         self.site_hosts: set[str] = set()  # Hosts given to us by a request; never sent to outside services.
         self.hints: OrderedDict[str, tuple[int, str]] = OrderedDict()  # url + query -> (place, what the role needs)
+        self.picks: OrderedDict[str, list[str]] = OrderedDict()  # url + query -> the passages chosen while the results were ranked
         self.seen_urls: OrderedDict[str, set[str]] = OrderedDict()  # Open-web results -> words of the question that found them.
         self.trace: list[dict] = []
         self.version: OrderedDict[str, str] = OrderedDict()  # question -> the one version it turned out to be about
@@ -284,20 +285,22 @@ class Engine:
 
     # ---- Ranking -----------------------------------------------------------
 
-    async def _embed(self, texts: list[str], kind: str, seconds: float) -> list[list[float]]:
-        keys = [hashlib.sha256((kind + t).encode()).hexdigest() for t in texts]
+    async def _embed(self, query: str, texts: list[str], seconds: float) -> tuple[list[float], list[list[float]]]:
+        """Vectors for a question and for the passages it is compared with, in one request."""
+        items = [("RETRIEVAL_QUERY", query), *(("RETRIEVAL_DOCUMENT", t) for t in texts)]
+        keys = [hashlib.sha256((kind + t).encode()).hexdigest() for kind, t in items]
         missing = [i for i, k in enumerate(keys) if k not in self.vectors]
-        found = await self.llm.embed([texts[i] for i in missing], kind, seconds) if missing else []
+        found = await self.llm.embed([items[i][1] for i in missing], [items[i][0] for i in missing], seconds) if missing else []
         have = dict(zip(missing, found))
         out = [have.get(i) or self.vectors[k] for i, k in enumerate(keys)]
         for k, v in zip(keys, out):
             self.vectors[k] = v
         while len(self.vectors) > 20000:
             self.vectors.popitem(last=False)
-        return out
+        return out[0], out[1:]
 
-    async def rank_slices(self, query: str, slices: list[Slice], seconds: float, shortlist: int = 24, vectors: bool = True) -> dict[int, float]:
-        """Score slices by keyword and meaning. Keywords alone if vectors are unavailable."""
+    async def rank_slices(self, query: str, slices: list[Slice], seconds: float, shortlist: int = 24, vectors: bool = False) -> dict[int, float]:
+        """Score slices by keyword, and by meaning too if asked: that is one more request."""
         if not query.strip():
             return {i: 1 / (i + 1) for i in range(len(slices))}
         words = await asyncio.to_thread(keyword_rank, query, [s.content for s in slices], [s.title for s in slices])
@@ -308,9 +311,8 @@ class Engine:
         near: list[int] = []
         if vectors and self.llm and seconds > 0.8 and len(slices) > 3:
             try:
-                q, vs = await asyncio.gather(self._embed([query], "RETRIEVAL_QUERY", seconds),
-                                             self._embed([slices[i].content for i in chosen], "RETRIEVAL_DOCUMENT", seconds))
-                near = await asyncio.to_thread(vector_rank, q[0], dict(zip(chosen, vs)))
+                q, vs = await self._embed(query, [slices[i].content for i in chosen], seconds)
+                near = await asyncio.to_thread(vector_rank, q, dict(zip(chosen, vs)))
             except LLMUnavailable:
                 log.warning("No vectors; ranking by keywords only")
         return merge(words, near)
@@ -473,10 +475,13 @@ class Engine:
         docs: dict[str, Doc] = {}
         unread: set[str] = set()  # Only known from a search snippet.
         slow: set[str] = set()  # Did not arrive in time; the reader may not be able to open it either.
+        refused: set[str] = set()  # Asked for and not given, so there is nothing to read.
         for k, t in tasks.items():
             if t.done() and not t.cancelled() and not t.exception():
                 docs[k] = t.result()
             else:
+                if t.done():
+                    refused.add(k)
                 t.cancel()
                 if t.done() and k not in exact_keys:
                     unread.add(k)  # Refused, not just slow.
@@ -625,8 +630,13 @@ class Engine:
         total = {k: (scores[best[k][0]] if k in best else 0) + 0.4 * base[k] + 0.15 * trust[k][0] for k in order}
         order.sort(key=lambda k: -total[k])
 
+        # The document the question names, or a reference table with the very rows it asks for, comes first whatever a model says.
+        settled = any(k in order and k not in refused for k in exact_keys[:1]) or any(k not in unread | slow and self._has_subject_rows(req.query, docs[k])
+                                                                and (site(k).endswith("wikipedia.org") or OFFICIAL.search(site(k)) or own_site(req.query, [hits[k]])) for k in row_in)
+        choose = not (req.role or settled)  # The needs of a role are many, so its passages get a look of their own when the page is opened.
+        shown: list[list[int]] = []
         cards, words = [], set(terms(want))
-        for n, k in enumerate(order[:20 if req.source else 12]):
+        for n, k in enumerate(order[:20 if req.source else 12] if not settled else []):
             mine = best.get(k, [])
             if k in row_in:  # Show the row asked about.
                 table = docs[k].slices[row_in[k]]
@@ -635,15 +645,22 @@ class Engine:
             for part in [p for p in re.split(r"[?;]", needs) if len(terms(p)) > 1][:3] if req.role else []:
                 if len(mine) > 3 and (hit := keyword_rank(part, [pool[i].content for i in mine], [pool[i].title for i in mine])):
                     mine = [mine[0], *dict.fromkeys([mine[hit[0]]] if hit[0] else []), *(i for n, i in enumerate(mine) if n and n != hit[0])]
-            tops = [pool[i].content for i in mine[:4 if req.role else 3]]
+            shown.append(mine[:4 if req.role else 6 if n < 4 else 3])
+            tops = [pool[i].content for i in shown[-1]]
             cards.append({"id": n, "title": docs[k].title or hits[k].title, "url": docs[k].url, "date": dates[k],
                           "signals": "; ".join((["the exact document the query names, from the official register"] if k in exact_keys else []) + trust[k][1] + (["unofficial copy"] if original[k] else []) + (["needs a login"] if docs[k].walled else []) + (["the official site that publishes the original"] if original_site and (urlsplit(docs[k].url).hostname or "").removeprefix("www.").endswith(original_site.removeprefix("www.")) else []) + (["the subject's own website"] if own and (urlsplit(docs[k].url).hostname or "").endswith(own) else [])),
-                          "passages": "\n---\n".join(excerpt(t, words, 1300 if i == 0 else 700) for i, t in enumerate(tops)) or clip(hits[k].snippet, 400)})
-        ranked = await self.roles.order(req.query, req.role, needs, cards, max(0.5, min(8, left() - 0.5)))
+                          "passages": [excerpt(t, words, 1300 if i == 0 or choose and n < 4 else 700) for i, t in enumerate(tops)] or [clip(hits[k].snippet, 400)]})
+        ranked = await self.roles.order(req.query, req.role, needs, cards, max(0.5, min(8, left() - 0.5)), choose, private=bool(req.account or req.source)) if cards else []
         marks.append(("ordered", left()))
         log.info("find timing %s ranked=%d", " ".join(f"{b[0]}={a[1] - b[1]:.1f}s" for a, b in zip(marks, marks[1:])), len(ranked))
-        reasons = {order[i]: why for i, why in ranked}
-        final = [order[i] for i, _ in ranked] + [k for k in order if k not in reasons]
+        reasons = {order[i]: why for i, why, _ in ranked}
+        final = [order[i] for i, *_ in ranked] + [k for k in order if k not in reasons]
+        for i, _, passages in ranked:
+            if passages and order[i] not in unread:
+                for address in {canonical(docs[order[i]].url), canonical(hits[order[i]].url)}:  # The result may carry the address before a redirect.
+                    self.picks[f"{address}|{req.query}"] = [pool[shown[i][p]].slice_id for p in passages if p < len(shown[i])]
+        while len(self.picks) > 2000:
+            self.picks.popitem(last=False)
         # An agent will read the first result, so it must be a page we could open; previews of a site come after the real one.
         final.sort(key=lambda k: 1.5 * (k in unread) + (k in slow) + 2 * bool(PREVIEW.search(site(k) + ".")) + 4 * (k not in reasons))
         # A page that states the fact asked for, a birth date or the day of a release, comes before one that only talks about the subject.
@@ -711,7 +728,7 @@ class Engine:
         while len(self.hints) > 2000:
             self.hints.popitem(last=False)
 
-        most = RESULTS_MAX if len(ranked) >= 2 else 10
+        most = RESULTS_MAX if len(ranked) >= 2 or settled else 10
         if not (req.role or req.source) and final[0] not in unread | slow and (holds(final[0]) or final[0] in exact_keys and self._has_rows(req.query, docs[final[0]])):
             most = 1  # The table asked for, with the rows asked for, in the right document: other pages would only add text to read.
         results = []
@@ -736,11 +753,20 @@ class Engine:
         found = named_tables(query, cls._tables(doc), doc.title)
         return bool(found) and all(rows_asked(query, doc.slices[i].title, doc.slices[i].content) for i in found)
 
+    @classmethod
+    def _has_subject_rows(cls, query: str, doc: Doc) -> bool:
+        found = subject_tables(query, cls._tables(doc), doc.title)
+        return bool(found) and all(rows_asked(query, doc.slices[i].title, doc.slices[i].content) for i in found)
+
     @staticmethod
     def _why(query: str, doc: Doc, tops: list[Slice], hit: Hit) -> str:
         if doc.walled:
             return "This page needs a login to read."
         wanted = set(terms(query))
+        if tops and tops[0].kind == "table":  # A line of a table says little by itself: name the table, and the row nearest to the question.
+            labels = [next((c for c in row if re.search(r"[^\W\d_]{2}", c)), "") for row in ([c.strip() for c in l.strip("| ").split("|")] for l in tops[0].content.split("\n") if l.startswith("| ") and "| ---" not in l)]
+            row = max(labels, key=lambda c: len(wanted & set(terms(c))), default="")
+            return f"Table: {tops[0].title.split(' > ')[-1]}" + (f"; row: {row}" if wanted & set(terms(row)) else "")
         text = tops[0].content.split("\n\n", 1)[-1] if tops else hit.snippet
         sentences = split_sentences(text) or [hit.title]
         return max(sentences, key=lambda s: len(wanted & set(terms(s))))
@@ -752,20 +778,24 @@ class Engine:
         slices, warnings = doc.slices, list(doc.warnings)
         # inspect is not told the reader's role, so recall it from the find that led here.
         bundle: Slice | None = None
-        place, need = self.hints.get(f"{canonical(req.url)}|{req.query}", (0, req.query))
+        key = f"{canonical(req.url)}|{req.query}"
+        place, need = self.hints.get(key, (0, req.query))
+        # The passages were already chosen when the results were ranked, so they need no second request.
+        by_id = {s.slice_id: i for i, s in enumerate(slices)}
+        chosen = [by_id[x] for x in self.picks.get(key, []) if x in by_id]
         # A statement or standings table asked for by name needs no second opinion, and Gemini requests are scarce.
         sure = (subject_tables(req.query, self._tables(doc), doc.title) or named_tables(req.query, self._tables(doc), doc.title)) if "the reader's role is" not in need else []
-        # On a short page Gemini reads every passage anyway, so vectors would only use up the daily allowance.
-        scores = await self.rank_slices(need, slices, 3.5, vectors=len(slices) > CHOICES and not sure)
+        scores = await self.rank_slices(need, slices, 3.5)
         order = sorted(range(len(slices)), key=lambda i: (-scores.get(i, 0), i))
         if len(slices) > 3 and req.query.strip():
             top = sorted(order[:CHOICES])  # In page order, so the page's own structure helps the choice.
-            picked = sure or ([top[i] for i in await self.roles.order_slices(need, [slices[i].content for i in top], 6)] if place < 1 else [])
-            if not picked and place < 1 and len(slices) <= CHOICES:  # Gemini gave no order, so meaning has to come from vectors after all.
-                scores = await self.rank_slices(need, slices, 3.5)
+            picked = sure or (chosen or [top[i] for i in await self.roles.order_slices(need, [slices[i].content for i in top], 6, private=bool(req.account) or urlsplit(req.url).hostname in self.site_hosts)] if place < 1 else [])
+            if not picked and place < 1:  # Gemini gave no order, so meaning has to come from vectors after all.
+                scores = await self.rank_slices(need, slices, 3.5, vectors=True)
                 order = sorted(range(len(slices)), key=lambda i: (-scores.get(i, 0), i))
             if not picked:  # No opinion from the model: at least keep footnotes, link lists and scraps from going first.
                 order.sort(key=lambda i: bool(BACK_MATTER.search(slices[i].title)) or slices[i].tokens < 30 and not re.search(r"\d", slices[i].content))
+                order.sort(key=lambda i: i not in chosen[:1])  # A page further down the list opens at its best passage alone.
             # "When was it released" is usually answered in the first lines of an announcement.
             if picked and not sure and DATED.search(req.query) and 0 not in picked[:3] and slices[0].tokens <= 330 and ANY_DATE.search(slices[0].content):
                 picked = [picked[0], 0, *picked[1:]]
