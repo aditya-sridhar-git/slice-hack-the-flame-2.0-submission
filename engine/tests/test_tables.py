@@ -101,3 +101,13 @@ def test_test_sets_are_recognised_and_ordinary_help_pages_are_not():
     from engine.service import is_answer_key
     assert is_answer_key('{"question": "a", "answer": "b"}\n' * 3) and is_answer_key("Q1. Expected answer: 5. " * 3)
     assert not is_answer_key("Frequently asked questions. Question: how long? Answer: two days. " * 5)
+
+
+def test_a_footnote_that_mentions_the_statement_is_not_the_statement():
+    from engine.rank import named_tables
+    t = [(1, "Allowance for doubtful accounts included in our consolidated balance sheets", "x\n\n| June 30, | 2021 | 2020 |\n| --- | --- | --- |\n| Total | 798 | 816 |"),
+         (2, "Item 8, BALANCE SHEETS", "x\n\n| June 30, | 2021 | 2020 |\n| --- | --- | --- |\n| Cash | 1 | 2 |\n| Total assets | 5 | 6 |"),
+         (3, "11. Other Current Assets", "x\n\n| (millions) | 2021 | 2020 |\n| --- | --- | --- |\n| Inventory deposits | 1 | 2 |\n| Total | 3 | 4 |")]
+    assert named_tables("Acme FY2021 Form 10-K consolidated balance sheets total assets June 30, 2021", t)[0] == 2
+    t[1] = (2, "Consolidated Statements of Financial Position", "x\n\n| | 2021 | 2020 |\n| --- | --- | --- |\n| Inventory | 1 | 2 |\n| Total current assets | 5 | 6 |")
+    assert named_tables("Acme FY2021 Form 10-K inventory and total current assets January 29, 2022", t)[0] == 2

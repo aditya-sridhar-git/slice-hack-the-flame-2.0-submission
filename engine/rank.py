@@ -49,6 +49,24 @@ def _stem(w: str) -> str:
 _FORM = {"country", "countri", "row", "column", "table", "overall", "figure", "amount", "number", "count", "all", "list", "value", "absolute", "official"}
 
 
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_STATEMENT = re.compile(r"\bbalance sheets?\b|\bfinancial (?:position|condition)\b|\bstatements? of (?:income|operations|earnings|cash flows?)\b|\bincome statements?\b", re.I)
+_REPORT = re.compile(r"\b10-?[KQ]\b|\b20-?F\b|\bannual report\b|\bbalance sheets?\b|\bfinancial (?:statements?|position)\b", re.I)
+
+
+def _longest_row(phrases: list[list[str]], content: str) -> int:
+    """How many words in a row of the question one line of the table is labelled with: 3 for "Total current assets"."""
+    best = 0
+    for l in content.split("\n\n", 1)[-1].split("\n"):
+        label = [_stem(w) for w in re.findall(r"[a-z0-9]+", next((c for c in l.strip("| ").split("|") if re.search(r"[a-z]", c, re.I)), "").lower())]
+        for ph in phrases:
+            for n in range(len(ph), best, -1):
+                if any(label[b:b + n] == ph[a:a + n] for a in range(len(ph) - n + 1) for b in range(len(label) - n + 1)):
+                    best = n
+                    break
+    return best
+
+
 def named_tables(query: str, tables: list[tuple[int, str, str]], page: str = "") -> list[int]:
     """Tables the question asks for by name ("Consolidated Balance Sheet", "medal table") that hold the rows it asks about.
 
@@ -56,6 +74,9 @@ def named_tables(query: str, tables: list[tuple[int, str, str]], page: str = "")
     line = [_stem(w) for w in terms(query)]
     years = set(re.findall(r"(?:19|20)\d\d\b", query))
     asked, best, common = set(line), [], {_stem(w) for w in terms(page)}
+    # The question in pieces, cut at numbers and months, so that a date in a heading is not taken for a row.
+    phrases = [p for p in ([_stem(w) for w in re.findall(r"[a-z]+", part)] for part in re.split(rf"[^a-z\s]+|\b{_MONTH}(?![a-z])", query.lower())) if p]
+    report = bool(_REPORT.search(query))
     for i, title, content in tables:
         name = [_stem(w) for w in terms(title)]
         run = max((n for n in range(1, len(line) + 1) for a in range(len(line) - n + 1) if any(name[b:b + n] == line[a:a + n] for b in range(len(name) - n + 1))), default=0)
@@ -65,7 +86,9 @@ def named_tables(query: str, tables: list[tuple[int, str, str]], page: str = "")
         special = len({w for w in name if w in asked and w not in common and not w.isdigit()})
         if not special and "| --- | --- | --- |" not in content:  # A page's two-column info box is named after the page, not after the question.
             continue
-        if run >= 2 or special >= 2:
+        statement = report and bool(_STATEMENT.search(title))
+        row = _longest_row(phrases, content) if statement or run >= 2 or special >= 2 else 0
+        if run >= 2 or special >= 2 or statement and row >= 2:
             # Rows named in full ("total current assets") count most, then a title without other subjects in it:
             # "Fair value of derivatives in the balance sheet" is not the balance sheet.
             body = " ".join(_stem(w) for w in re.findall(r"[a-z0-9]+", content.split("\n\n", 1)[-1].lower()))
@@ -73,15 +96,17 @@ def named_tables(query: str, tables: list[tuple[int, str, str]], page: str = "")
             other = len({w for w in name if w not in asked and w not in common})
             # A restated table for another year has the same name and rows, so the year asked for comes first.
             dated = len(years & set(re.findall(r"\b(?:19|20)\d\d\b", title + " " + content)))
-            best.append(((dated, special, pairs, len(held), -other, run), len(held), -i, held, rows))
+            # "Allowance included in our consolidated balance sheets" shares three words with the question, but is mostly about something else.
+            fit = special * special / (special + other) if special else 0
+            best.append(((dated, round(fit + row + statement, 2), pairs, len(held), -other, run), len(held), -i, held, rows, special >= 2 or statement and row >= 2))
     if not best:
         return []
     best.sort(key=lambda b: b[:3], reverse=True)
     # A table with the right name but not the rows, such as a fact box, gives way to one for the same year that has them.
-    best = [b for b in best if b[0][0] == best[0][0][0] and b[1] and (b[1] >= 0.4 * len(b[4]) or b[0][1] >= 2)]
+    best = [b for b in best if b[0][0] == best[0][0][0] and b[1] and (b[1] >= 0.4 * len(b[4]) or b[5])]
     if not best:
         return []
-    _, _, i, held, _ = best[0]
+    _, _, i, held, *_ = best[0]
     more = max((b for b in best[1:] if tables_title(tables, -b[2]) == tables_title(tables, -i)), key=lambda b: len(b[3] - held), default=None)
     return [-i] + ([-more[2]] if more and more[3] - held else [])
 
@@ -111,7 +136,6 @@ def subject_table(query: str, tables: list[tuple[int, str, str]], page: str = ""
     return None
 
 
-_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _DAY = rf"(?:\b(?:19|20)\d\d-\d\d-\d\d\b|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH},?\s+(?:19|20)\d\d\b|\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+(?:19|20)\d\d\b)"
 
 

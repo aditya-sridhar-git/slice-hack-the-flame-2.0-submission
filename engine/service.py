@@ -304,7 +304,9 @@ class Engine:
 
     async def _from_search(self, hit: Hit) -> Doc:
         """A page that refused us or was too slow, from the text that came with the search result."""
-        doc = await self._build(Fetched(hit.url, 200, "text/markdown", hit.text))
+        # Short enough to read right here, rather than waiting behind big filings for a worker.
+        doc = build_doc(Fetched(hit.url, 200, "text/markdown", hit.text))
+        doc.made = time.monotonic()
         doc.title, doc.date = hit.title or doc.title, doc.date or hit.date
         add_warning(doc.warnings, "partial", "Read through a text extraction service because the site blocked a direct visit; hidden text could not be checked.")
         if len(hit.text) < TEXT_MAX:  # Complete, so inspect and open can use it as well.
@@ -635,7 +637,7 @@ class Engine:
             while len(self.version) > 2000:
                 self.version.popitem(last=False)
             gives = {k for k in final if k in reasons and k not in unread | slow and states_date_of(about, docs[k].text)}
-            final.sort(key=lambda k: k not in gives)
+            final.sort(key=lambda k: (k not in gives, not original_site or not any(same_owner(h, original_site) for h in (site(k), urlsplit(hits[k].url).hostname or ""))))
         # Asked for a table, a page whose table has the subject's row comes before pages about the subject.
         final.sort(key=lambda k: not (k in row_in and k in reasons and k not in unread | slow))
         # When the question names one document and a public register has it, that document is the first result.
