@@ -87,7 +87,7 @@ def _caption(before: list[str]) -> str:
     lines = [l.strip() for l in "\n".join(before[-4:]).split("\n")][-4:]
     out: list[str] = []
     for l in reversed(lines):
-        if re.fullmatch(r"\(.*\)|[\d\s.|-]*|table of contents|\[?edit\]?|edit links|from wikipedia, .*", l, re.I):
+        if re.fullmatch(r"\(.*\)|[\d\s.|-]*|table of contents|\[?edit\]?|edit links|from wikipedia, .*|(?:[‡†§¶*•]+|key|legend)[\s:].*", l, re.I):  # The last ones explain symbols.
             continue
         if len(l) > 110 or l.endswith((".", ";")):
             break
@@ -125,6 +125,16 @@ def make_slices(blocks: list[Block], page_title: str = "") -> list[Slice]:
             while path and path[-1][0] >= b.level:
                 path.pop()
             path.append((b.level, clip(b.text, 120)))
+            continue
+        if b.kind == "table" and any(tokens(c) > TABLE_PART for r in b.rows for c in r):
+            # A table used to lay out a page, with whole articles in its cells, is text and not a table of figures.
+            flush()
+            for piece in (p for r in b.rows for c in dict.fromkeys(r) if c for p in _pieces(c)):
+                if buf and tokens("\n".join([*buf, piece])) > TARGET:
+                    flush()
+                buf_user = b.user
+                buf.append(piece)
+            flush()
             continue
         if b.kind == "table":
             head, body = _rows(b.rows)

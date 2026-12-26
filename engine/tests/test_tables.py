@@ -80,3 +80,35 @@ def test_mirrors_and_translations_lead_to_the_real_page():
     assert original_address("https://example.org/wiki/X") == "https://example.org/wiki/X"
     assert english_edition("https://docs.example.org/zh-hans/5.2/notes/") == "https://docs.example.org/en/5.2/notes/"
     assert english_edition("https://example.org/it-support") is None and english_edition("https://example.org/en/a") is None
+
+
+def test_the_year_asked_for_beats_a_restated_table_of_another_year():
+    from engine.rank import named_tables
+    row = "| Property, plant and equipment, net | 1 |\n| Total assets | 2 |"
+    t = [(1, "Consolidated Statement of Financial Position, Balance sheets", f"x\n\n| | December 31, 2017 | As restated |\n{row}"),
+         (2, "Consolidated Statements of Financial Position", f"x\n\n| December 31, | 2018 | 2017 |\n{row}")]
+    assert named_tables("Acme FY2018 Consolidated Statements of Financial Position property plant and equipment net December 31 2018", t)[0] == 2
+
+
+def test_the_ranking_asked_for_beats_another_ranking_on_the_page():
+    from engine.rank import named_tables
+    head = "x\n\n| Rank | Name | Population |\n| --- | --- | --- |\n"
+    t = [(1, "2010 census > City rankings", head + "| 18 | Detroit, Michigan state | 713,777 |"), (2, "2010 census > State rankings", head + "| 8 | Michigan | 9,883,640 |")]
+    assert named_tables("2010 census state rankings Michigan population", t, "2010 census")[0] == 2
+
+
+def test_a_footnote_that_mentions_the_statement_is_not_the_statement():
+    from engine.rank import named_tables
+    t = [(1, "Allowance for doubtful accounts included in our consolidated balance sheets", "x\n\n| June 30, | 2021 | 2020 |\n| --- | --- | --- |\n| Total | 798 | 816 |"),
+         (2, "Item 8, BALANCE SHEETS", "x\n\n| June 30, | 2021 | 2020 |\n| --- | --- | --- |\n| Cash | 1 | 2 |\n| Total assets | 5 | 6 |"),
+         (3, "11. Other Current Assets", "x\n\n| (millions) | 2021 | 2020 |\n| --- | --- | --- |\n| Inventory deposits | 1 | 2 |\n| Total | 3 | 4 |")]
+    assert named_tables("Acme FY2021 Form 10-K consolidated balance sheets total assets June 30, 2021", t)[0] == 2
+    t[1] = (2, "Consolidated Statements of Financial Position", "x\n\n| | 2021 | 2020 |\n| --- | --- | --- |\n| Inventory | 1 | 2 |\n| Total current assets | 5 | 6 |")
+    assert named_tables("Acme FY2021 Form 10-K inventory and total current assets January 29, 2022", t)[0] == 2
+
+
+def test_a_table_of_contents_is_not_the_statement():
+    from engine.rank import named_tables
+    t = [(1, "For the Fiscal Year Ended January 31, 2020", "x\n\n|  | Page |  |\n| --- | --- | --- |\n| Consolidated Balance Sheet | 52 | 2020 |\n| Inventories | 60 |  |"),
+         (2, "Consolidated Balance Sheets", "x\n\n| (millions) | 2020 | 2019 |\n| --- | --- | --- |\n| Inventories | 44 | 45 |\n| Total assets | 5 | 6 |")]
+    assert named_tables("Acme Form 10-K fiscal year ended January 31, 2020 consolidated balance sheet inventories", t)[0] == 2

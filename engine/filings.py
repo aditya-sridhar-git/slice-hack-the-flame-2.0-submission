@@ -72,6 +72,11 @@ class Filings:
         named = next((t for t in re.findall(r"\b[A-Z]{3,5}\b", query) if t in self.tickers and t not in {"FORM", "USD", "SEC", "GAAP", "INC", "ALL", "NET", "CASH"}), None)
         if named and (not match or len(match[0]) == 1 and match[0][0].upper() != named):  # IBM is listed under its full name.
             match = match or ([named.lower()], self.tickers[named])
+        if not match and (first := re.match(r"\W*([A-Z][a-z]{3,})(?:'s|\u2019s)?\b", query)):
+            # "Cisco" is listed as "Cisco Systems". Only for a first word that hardly any other company shares.
+            alike = [c for c in self.companies if c[0] and c[0][0] == first[1].lower()]
+            if 1 <= len({c[1] for c in alike}) <= 3:
+                match = alike[0]
         if not match:
             return []
         dates = {d for m in re.finditer(r"[A-Z][a-z]+ \d{1,2},? \d{4}", query) if (d := written_date(m[0]))}

@@ -101,6 +101,16 @@ def original_address(url: str) -> str:
 _LANGUAGE = re.compile(r"/(?:ar|bg|cs|da|de|el|es|fa|fi|fr|he|hi|hu|id|it|ja|ko|nl|no|pl|pt|ro|ru|sv|th|tr|uk|vi|zh)(?:[-_][a-z]{2,4})?(?=/)", re.I)
 
 
+def event_article(query: str) -> str | None:
+    """The encyclopedia article on an event the question names with its year: "2014 FIFA World Cup", or "FIFA World Cup 2014"."""
+    word = r"[A-Z][\w'-]*"
+    m = re.search(rf"\b((?:18|19|20)\d\d)((?: {word}){{2,6}})", query) or re.search(rf"((?:\b{word} ){{2,6}})((?:18|19|20)\d\d)\b", query)
+    if not m:
+        return None
+    year, name = (m[1], m[2]) if m[1][0].isdigit() else (m[2], m[1])
+    return f"https://en.wikipedia.org/wiki/{quote('_'.join([year, *name.split()]))}"
+
+
 def english_edition(url: str) -> str | None:
     """The English address of a page that is served per language: docs.example.org/fr/setup -> docs.example.org/en/setup."""
     p = urlsplit(url)

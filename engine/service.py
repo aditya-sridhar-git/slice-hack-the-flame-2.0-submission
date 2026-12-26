@@ -17,12 +17,12 @@ from .clean import Block, Cleaned, clean_html, is_live_instruction, looks_like_i
 from .contracts import Account, EngineError, FindRequest, InspectRequest, OpenRequest, add_warning, clip
 from .fetch import Fetched, Fetcher
 from .llm import Gemini, LLMUnavailable
-from .rank import keyword_rank, merge, named_tables, terms, vector_rank
+from .rank import keyword_rank, merge, named_tables, rows_asked, subject_table, subject_tables, terms, vector_rank
 from .roles import Roles, subject, usual_for
 from .caselaw import CaseLaw
 from .court import court_opinion
 from .filings import Filings, filing_title
-from .search import PREVIEW, english_edition, original_address, other_editions, own_site, missing_parts, same_owner, tidy, Hit, Tavily, canonical, parse_site_results, site_search_url
+from .search import PREVIEW, english_edition, event_article, original_address, other_editions, own_site, missing_parts, same_owner, tidy, Hit, Tavily, canonical, parse_site_results, site_search_url
 from .slice import Slice, excerpt, make_slices, tokens
 from .trust import written_date, OFFICIAL, outdated_notice, page_date, shingles, trust_score
 
@@ -36,6 +36,7 @@ DOCUMENT = re.compile(r"\b(?:10-[KQ]|20-F|8-K|v\.|versus|RFC|PEP|proceedings|rel
 CHOICES = 18  # Passages Gemini chooses from when a page is inspected.
 BUNDLE_MAX, BUNDLE_WITH_TABLES = 700, 900  # tokens
 FIND_SECONDS = 16.5
+ROWS_FROM = 250  # tokens; a table smaller than this is returned whole.
 READ_SECONDS = 25  # One download may take this long, however little time the call that started it has.
 WALL = re.compile(r"(?:sign|log)[ -]?in (?:to|or (?:register|sign up|create)|required)|(?:must|need to|have to|please) (?:be )?(?:sign|log)(?:ged|ed)?[ -]?in|login required|members? only|authentication required|subscribe to (?:continue|read)", re.I)
 
@@ -391,6 +392,11 @@ class Engine:
                 hits.setdefault(canonical(u), Hit(u))
                 base[canonical(u)] = max(base.get(canonical(u), 0), 0.2)
                 guessed.append(canonical(u))
+        if general and (article := event_article(req.query)):  # A web search often lists pages about one team instead of the event itself.
+            k = canonical(article)
+            hits.setdefault(k, Hit(article))
+            base[k] = max(base.get(k, 0), 0.2)
+            guessed.append(k)
         translated: dict[str, str] = {}
         if not req.source and req.query.isascii():  # An English question is better served by the English edition of the same page.
             for k in sorted(hits, key=lambda k: -base[k])[:14]:
@@ -502,12 +508,13 @@ class Engine:
         original = {k: next((docs[o].url for o in order if o != k and copied[k] and OFFICIAL.search(site(o)) and not same_owner(site(o), site(k)) and prints[o] and len(prints[k] & prints[o]) > 0.4 * min(len(prints[k]), len(prints[o]))), None) for k in order}
         trust = {k: trust_score(docs[k].url, docs[k].cleaned or Cleaned("", [], [], []), copied[k]) for k in order}
 
+        row_in = {k: i for k in order if (i := self._subject_table(req.query, docs[k])) is not None} if general else {}
         owner: list[str] = []
         pool: list[Slice] = []
         want = " ".join([req.query, needs, *extra])
         for k in order:
             sl = docs[k].slices
-            keep = range(len(sl)) if len(sl) <= 40 else sorted(set(keyword_rank(want, [s.content for s in sl], [s.title for s in sl])[:40]) | {0})
+            keep = range(len(sl)) if len(sl) <= 40 else sorted(set(keyword_rank(want, [s.content for s in sl], [s.title for s in sl])[:40]) | {0} | ({row_in[k]} if k in row_in else set()))
             for i in keep:
                 owner.append(k); pool.append(sl[i])
         scores = await self.rank_slices(want, pool, min(2, left() - 6.5), 8)
@@ -521,6 +528,9 @@ class Engine:
         cards, words = [], set(terms(want))
         for n, k in enumerate(order[:20 if req.source else 12]):
             mine = best.get(k, [])
+            if k in row_in:  # Show the row asked about.
+                table = docs[k].slices[row_in[k]]
+                mine = [i for i, s in enumerate(pool) if s is table and owner[i] == k] + [i for i in mine if pool[i] is not table]
             # Beside the best passage, the best one for each thing the reader needs, so a complete page can be told from a partial one.
             for part in [p for p in re.split(r"[?;]", needs) if len(terms(p)) > 1][:3] if req.role else []:
                 if len(mine) > 3 and (hit := keyword_rank(part, [pool[i].content for i in mine], [pool[i].title for i in mine])):
@@ -536,6 +546,10 @@ class Engine:
         final = [order[i] for i, _ in ranked] + [k for k in order if k not in reasons]
         # An agent will read the first result, so it must be a page we could open; previews of a site come after the real one.
         final.sort(key=lambda k: 1.5 * (k in unread) + (k in slow) + 2 * bool(PREVIEW.search(site(k) + ".")) + 4 * (k not in reasons))
+        # Asked for a table, a page whose table has the subject's row comes before pages about the subject.
+        holds = lambda k: k in row_in and (k in reasons or not ranked) and k not in unread | slow
+        # Among those the publisher comes first, then the encyclopedia, then sites that copy either.
+        final.sort(key=lambda k: (not holds(k), 0 if not holds(k) or OFFICIAL.search(site(k)) else 1 if site(k).endswith("wikipedia.org") else 2))
         # When the question names one document and a public register has it, that document is the first result.
         final.sort(key=lambda k: k not in exact_keys[:1])
         # Paid lists that copy each other go last, but stay listed.
@@ -552,14 +566,30 @@ class Engine:
         while len(self.hints) > 2000:
             self.hints.popitem(last=False)
 
+        most = RESULTS_MAX if len(ranked) >= 2 else 10
+        if not (req.role or req.source) and final[0] not in unread | slow and (holds(final[0]) or final[0] in exact_keys and self._has_rows(req.query, docs[final[0]])):
+            most = 1  # The table asked for, with the rows asked for, in the right document: other pages would only add text to read.
         results = []
-        for k in final[:RESULTS_MAX if len(ranked) >= 2 else 10]:
+        for k in final[:most]:
             why = reasons.get(k) or self._why(req.query, docs[k], [pool[i] for i in best.get(k, [])[:1]], hits[k])
             notes = [x for x in trust[k][1]] + ([f"unofficial copy; cite the official text: {original[k]}"] if original[k] else [])
             results.append({"url": tidy(docs[k].url if urlsplit(docs[k].url).hostname == urlsplit(hits[k].url).hostname and not docs[k].walled else hits[k].url),
                             "title": docs[k].title if docs[k].title and not docs[k].walled and k not in exact_keys else hits[k].title, "date": dates[k], "trust": trust[k][0],
                             "why": clip(clip(why, 110) + (f" ({'; '.join(notes)})" if notes else ""))})
         return {"results": results}
+
+    @staticmethod
+    def _tables(doc: Doc) -> list[tuple[int, str, str]]:
+        return [(i, s.title, s.content) for i, s in enumerate(doc.slices) if s.kind == "table"]
+
+    @classmethod
+    def _subject_table(cls, query: str, doc: Doc) -> int | None:
+        return subject_table(query, cls._tables(doc), doc.title)
+
+    @classmethod
+    def _has_rows(cls, query: str, doc: Doc) -> bool:
+        found = named_tables(query, cls._tables(doc), doc.title)
+        return bool(found) and all(rows_asked(query, doc.slices[i].title, doc.slices[i].content) for i in found)
 
     @staticmethod
     def _why(query: str, doc: Doc, tops: list[Slice], hit: Hit) -> str:
@@ -579,7 +609,7 @@ class Engine:
         bundle: Slice | None = None
         place, need = self.hints.get(f"{canonical(req.url)}|{req.query}", (0, req.query))
         # A statement or standings table asked for by name needs no second opinion, and Gemini requests are scarce.
-        sure = named_tables(req.query, [(i, s.title, s.content) for i, s in enumerate(slices) if s.kind == "table"], doc.title) if "the reader's role is" not in need else []
+        sure = (subject_tables(req.query, self._tables(doc), doc.title) or named_tables(req.query, self._tables(doc), doc.title)) if "the reader's role is" not in need else []
         # On a short page Gemini reads every passage anyway, so vectors would only use up the daily allowance.
         scores = await self.rank_slices(need, slices, 3.5, vectors=len(slices) > CHOICES and not sure)
         order = sorted(range(len(slices)), key=lambda i: (-scores.get(i, 0), i))
@@ -602,10 +632,11 @@ class Engine:
                 own.sort(key=lambda i: (not re.search(r"\d", slices[i].content.split("\n\n", 1)[-1]), slices[i].kind != "table", -scores.get(i, 0)))
                 picked.insert(1, own[0])
                 order = picked + [i for i in order if i not in set(picked)]
-            bundle = self._bundle([slices[i] for i in picked], slices)
-        if len(slices) > OUTLINE_MAX:
-            order = order[:OUTLINE_MAX]
-            add_warning(warnings, "other", f"Showing the {OUTLINE_MAX} most relevant of {len(slices)} sections. Inspect again with another query to see others.")
+            bundle = (self._rows([slices[i] for i in sure], req.query) if sure else None) or self._bundle([slices[i] for i in picked], slices)
+        listing = 3 if bundle and "~" in bundle.slice_id else OUTLINE_MAX  # The rows asked for come first; the whole table is right below them.
+        if len(slices) > listing:
+            order = order[:listing]
+            add_warning(warnings, "other", f"Showing the {listing} most relevant of {len(slices)} sections. Inspect again with another query to see others.")
         repeated = {s.title for i, s in enumerate(slices) if any(o.title == s.title for o in slices[i + 1:])}
         listed = [{"slice_id": s.slice_id, "kind": s.kind, "title": self._label(s, req.query, s.title in repeated), "tokens": s.tokens} for s in (slices[i] for i in order)]
         if bundle:
@@ -631,6 +662,31 @@ class Engine:
             chosen.sort(key=lambda s: place[s.slice_id])  # "Additionally, ..." makes no sense before what it adds to.
         return cls._join(chosen)
 
+    @classmethod
+    def _rows(cls, tables: list[Slice], query: str) -> Slice | None:
+        """Only the lines of a named table that the question asks about, with its column names. None when the whole table is safer."""
+        if sum(t.tokens for t in tables) < ROWS_FROM:
+            return None
+        asked = [rows_asked(query, t.title, t.content) for t in tables]
+        if not all(asked):
+            return None
+        return cls._lines([(t, rows) for t, rows in zip(tables, asked)])
+
+    @staticmethod
+    def _lines(parts: list[tuple[Slice, list[int]]]) -> Slice | None:
+        """One table made of the given lines of one table, or of several parts of it that share their column names."""
+        kept: list[str] = []
+        above = ""
+        for s, rows in parts:
+            lines = s.content.split("\n")
+            top = next((n for n, l in enumerate(lines) if re.match(r"\|(?: --- \|)+", l)), None)
+            if top is None or not rows or max(rows) >= len(lines) - top - 1 or above and above != "\n".join(lines[:top + 1]):
+                return None
+            above = "\n".join(lines[:top + 1])
+            kept += [l for l in (lines[top + 1 + n] for n in rows) if l not in kept]
+        content = f"{above}\n" + "\n".join(kept) + "\n\n[Other rows of this table are left out.]"
+        return Slice("+".join(f"{s.slice_id}~{'.'.join(map(str, rows))}" for s, rows in parts), "table", parts[0][0].title, content, tokens(content), any(s.user for s, _ in parts))
+
     @staticmethod
     def _join(chosen: list[Slice]) -> Slice | None:
         if len(chosen) < 2:
@@ -654,6 +710,11 @@ class Engine:
     def _pick(cls, doc: Doc, slice_id: str) -> Slice | None:
         by_id = {s.slice_id: s for s in doc.slices}
         parts = slice_id.split("+")
+        if "~" in slice_id:  # Some rows of a table.
+            found = [re.fullmatch(r"([\w-]+)~(\d{1,4}(?:\.\d{1,4}){0,30})", p) for p in parts]
+            if len(parts) > 6 or not all(m and m[1] in by_id for m in found):
+                return None
+            return cls._lines([(by_id[m[1]], [int(n) for n in m[2].split(".")]) for m in found])
         if len(parts) > 6 or len(set(parts)) < len(parts) or any(p not in by_id for p in parts):
             return None
         return by_id[parts[0]] if len(parts) == 1 else cls._join([by_id[p] for p in parts])
