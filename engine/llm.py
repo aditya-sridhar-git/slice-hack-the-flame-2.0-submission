@@ -40,16 +40,16 @@ class Gemini:
         if status in (401, 403) or (status == 400 and "api key" in message.lower()):
             self.rest[(key, "*")] = float("inf")
         elif status == 429:
-            # A used-up daily allowance stays used up: Google says how long, so the key is not tried again before then.
-            wait = re.search(r'"retryDelay":\s*"(\d+)', message) if "PerDay" in message else None
-            self.rest[(key, model)] = now + max(45, int(wait[1]) if wait else 0)
+            # Google says how long to wait: seconds for the limit per minute, hours for a used-up daily allowance.
+            wait = re.search(r'"retryDelay":\s*"(\d+)', message)
+            self.rest[(key, model)] = now + (int(wait[1]) + 1 if wait else 45)
         elif status == 404:  # Unknown model: the same on every key.
             for k in range(len(self.keys)):
                 self.rest[(k, model)] = float("inf")
         else:  # Overloaded or hanging. Rest this pair only and prefer other models for a while.
-            self.rest[(key, model)] = now + 20
+            self.rest[(key, model)] = now + (5 if status == 503 else 20)  # An overloaded model often answers again seconds later.
             self.speed[model] = self.speed.get(model, 4) + 4
-        log.warning("Gemini key %d with %s failed (%s); moving on", key + 1, model, status or "timeout")
+        log.warning("Gemini key %d with %s failed (%s); resting it %.0f s", key + 1, model, status or "timeout", self.rest.get((key, model), now) - now)
 
     async def _call(self, models: list[str], verb: str, body: dict, seconds: float) -> dict:
         deadline = time.monotonic() + seconds
@@ -76,8 +76,17 @@ class Gemini:
             while self.keys:
                 left = deadline - time.monotonic()
                 combo = next((c for c in self._combos(models) if c not in tried), None) if len(running) < 3 else None
-                if left < 0.2 or (combo is None and not running):
+                if left < 0.2:
                     break
+                if combo is None and not running:
+                    # Every key is resting. If one is back soon enough to still answer, wait for it instead of giving up.
+                    back = min((max(self.rest.get((k, m), 0), self.rest.get((k, "*"), 0)) for m in models for k in range(len(self.keys))), default=float("inf"))
+                    pause = max(0.05, back - time.monotonic())
+                    if pause > left - 1:
+                        break
+                    await asyncio.sleep(pause)
+                    tried.clear()
+                    continue
                 if combo:
                     tried.add(combo)
                     running.add(asyncio.create_task(attempt(*combo, min(left, self.attempt_seconds))))

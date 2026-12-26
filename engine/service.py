@@ -31,6 +31,8 @@ OUTLINE_MAX = 16
 CHOICES = 18  # Passages Gemini chooses from when a page is inspected.
 BUNDLE_MAX, BUNDLE_WITH_TABLES = 700, 900  # tokens
 FIND_SECONDS = 16.5
+INSPECT_SECONDS = 17.5  # The benchmark allows 20.
+STALL_SECONDS = 4  # Some sites stop halfway through a download; a second try then usually works at once.
 READ_SECONDS = 25  # One download may take this long, however little time the call that started it has.
 WALL = re.compile(r"(?:sign|log)[ -]?in (?:to|or (?:register|sign up|create)|required)|(?:must|need to|have to|please) (?:be )?(?:sign|log)(?:ged|ed)?[ -]?in|login required|members? only|authentication required|subscribe to (?:continue|read)", re.I)
 
@@ -186,6 +188,24 @@ class Engine:
         who = hashlib.sha256(account.model_dump_json().encode()).hexdigest() if account else ""
         return f"{who}|{url.split('#')[0]}"
 
+    async def _fetch(self, url: str, account: Account | None, seconds: float) -> Fetched:
+        """Get a page, starting a second download beside the first if that one seems stuck. The first to finish wins."""
+        get = lambda s: asyncio.create_task(self.fetcher.get(url, s, account, is_login_wall))
+        tasks = {get(seconds)}
+        try:
+            done, _ = await asyncio.wait(tasks, timeout=STALL_SECONDS)
+            if not done and not account:  # Never sign in twice.
+                tasks.add(get(seconds - STALL_SECONDS))
+            waiting = set(tasks)
+            while True:
+                done, waiting = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                good = next((t for t in done if not t.exception()), None)
+                if good or not waiting:
+                    return (good or done.pop()).result()
+        finally:
+            for t in tasks:
+                t.cancel()
+
     async def _read(self, url: str, account: Account | None, seconds: float) -> tuple[int, Doc, bool]:
         """Download and parse a page once, even if the call that asked for it runs out of time.
 
@@ -193,7 +213,7 @@ class Engine:
         key = self._key(url, account)
 
         async def run() -> tuple[int, Doc, bool]:
-            page = await self.fetcher.get(url, max(seconds, READ_SECONDS), account, is_login_wall)
+            page = await self._fetch(url, account, max(seconds, READ_SECONDS))
             return page.status, await self._build(page), "<script" in page.text.lower()
 
         started, task = self.reading.get(key, (0.0, None))
@@ -479,7 +499,7 @@ class Engine:
         order.sort(key=lambda k: -total[k])
 
         cards = []
-        for n, k in enumerate(order[:20 if req.source else 12]):
+        for n, k in enumerate(order[:40 if req.source else 12]):  # A site's own pages are short, so Gemini can judge all of them.
             tops = [pool[i].content for i in best.get(k, [])[:3]]
             cards.append({"id": n, "title": docs[k].title or hits[k].title, "url": docs[k].url, "date": dates[k],
                           "signals": "; ".join((["the exact document the query names, from the official register"] if k in exact_keys else []) + trust[k][1] + (["unofficial copy"] if original[k] else []) + (["needs a login"] if docs[k].walled else []) + (["the subject's own website"] if own and (urlsplit(docs[k].url).hostname or "").endswith(own) else [])),
@@ -528,20 +548,24 @@ class Engine:
     # ---- inspect and open --------------------------------------------------
 
     async def inspect(self, req: InspectRequest) -> dict:
+        end = time.monotonic() + INSPECT_SECONDS
+        left = lambda: end - time.monotonic()
         doc = await self.load(req.url, req.account, 11)
         slices, warnings = doc.slices, list(doc.warnings)
         # inspect is not told the reader's role, so recall it from the find that led here.
         bundle: Slice | None = None
         need = self.hints.get(f"{canonical(req.url)}|{req.query}", (0, req.query))[1]
         # On a short page Gemini reads every passage anyway, so vectors would only use up the daily allowance.
-        scores = await self.rank_slices(need, slices, 3.5, vectors=len(slices) > CHOICES)
+        scores = await self.rank_slices(need, slices, min(3.5, left() - 2), vectors=len(slices) > CHOICES)
         order = sorted(range(len(slices)), key=lambda i: (-scores.get(i, 0), i))
         if len(slices) > 3 and req.query.strip():
             top = sorted(order[:CHOICES])  # In page order, so the page's own structure helps the choice.
-            picked = [top[i] for i in await self.roles.order_slices(need, [slices[i].content for i in top], 6)]
+            picked = [top[i] for i in await self.roles.order_slices(need, [slices[i].content for i in top], max(0.3, min(6, left())))]
             if not picked and len(slices) <= CHOICES:  # Gemini gave no order, so meaning has to come from vectors after all.
-                scores = await self.rank_slices(need, slices, 3.5)
+                scores = await self.rank_slices(need, slices, min(3.5, left()))
                 order = sorted(range(len(slices)), key=lambda i: (-scores.get(i, 0), i))
+            if not picked:  # Without Gemini, offer the best few passages together: the top one may be a bare heading that repeats the question.
+                bundle = self._bundle([slices[i] for i in order if scores.get(i, 0) > 0], slices, 4)
             order = picked + [i for i in order if i not in set(picked)]
             # A section headed with the very thing asked about belongs in the answer, beside sections on its siblings.
             asked = set(terms(req.query))
@@ -550,7 +574,7 @@ class Engine:
                 own.sort(key=lambda i: (not re.search(r"\d", slices[i].content.split("\n\n", 1)[-1]), slices[i].kind != "table", -scores.get(i, 0)))
                 picked.insert(1, own[0])
                 order = picked + [i for i in order if i not in set(picked)]
-            bundle = self._bundle([slices[i] for i in picked], slices)
+            bundle = self._bundle([slices[i] for i in picked], slices) if picked else bundle
         if len(slices) > OUTLINE_MAX:
             order = order[:OUTLINE_MAX]
             add_warning(warnings, "other", f"Showing the {OUTLINE_MAX} most relevant of {len(slices)} sections. Inspect again with another query to see others.")
@@ -561,10 +585,10 @@ class Engine:
         return {"outline": listed, "warnings": warnings}
 
     @classmethod
-    def _bundle(cls, picked: list[Slice], page: list[Slice] | None = None) -> Slice | None:
+    def _bundle(cls, picked: list[Slice], page: list[Slice] | None = None, count: int = 3) -> Slice | None:
         """The best few passages under one ID, unchanged, for answers that are spread over a page."""
         chosen: list[Slice] = []
-        for s in picked[:3]:
+        for s in picked[:count]:
             if not chosen or sum(c.tokens for c in chosen) + s.tokens <= BUNDLE_MAX:
                 chosen.append(s)
         if page:
@@ -600,7 +624,7 @@ class Engine:
     def _pick(cls, doc: Doc, slice_id: str) -> Slice | None:
         by_id = {s.slice_id: s for s in doc.slices}
         parts = slice_id.split("+")
-        if len(parts) > 6 or len(set(parts)) < len(parts) or any(p not in by_id for p in parts):
+        if len(parts) > 8 or len(set(parts)) < len(parts) or any(p not in by_id for p in parts):
             return None
         return by_id[parts[0]] if len(parts) == 1 else cls._join([by_id[p] for p in parts])
 

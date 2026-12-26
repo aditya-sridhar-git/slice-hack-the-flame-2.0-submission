@@ -104,7 +104,7 @@ async def test_meaning_finds_a_slice_that_shares_no_words():
     llm = FakeLLM(vector=lambda t: [1.0, 0.0] if "cost" in t or "fee" in t else [0.0, 1.0])
     e = engine({"https://a.example/": page(f"<h2>One</h2><p>{LONG}</p><h2>Zero</h2><p>{LONG}</p><h2>Three</h2><p>Hours.</p><h2>Two</h2><p>The fee is 5 dollars.</p>")}, llm=llm)
     got = await e.inspect(InspectRequest(contract="agent-search/1", url="https://a.example/", query="cost"))
-    assert got["outline"][0]["title"] == "Two"
+    assert "Two" in got["outline"][0]["title"] and got["outline"][1]["title"] == "Two"  # A bundle, then the passages, best first.
 
 
 async def test_inspect_remembers_the_role_that_found_the_page():
