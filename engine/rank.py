@@ -51,6 +51,7 @@ _FORM = {"country", "countri", "row", "column", "table", "overall", "figure", "a
 
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _STATEMENT = re.compile(r"\bbalance sheets?\b|\bfinancial (?:position|condition)\b|\bstatements? of (?:income|operations|earnings|cash flows?)\b|\bincome statements?\b", re.I)
+_WHEN = re.compile(rf"fiscal|years?|ended|period|quarter|{_MONTH}")  # "Fiscal year ended January 31" is a date, not the name of a table.
 _REPORT = re.compile(r"\b10-?[KQ]\b|\b20-?F\b|\bannual report\b|\bbalance sheets?\b|\bfinancial (?:statements?|position)\b", re.I)
 
 
@@ -74,8 +75,9 @@ def named_tables(query: str, tables: list[tuple[int, str, str]], page: str = "")
     line = [_stem(w) for w in terms(query)]
     years = set(re.findall(r"(?:19|20)\d\d\b", query))
     asked, best, common = set(line), [], {_stem(w) for w in terms(page)}
-    # The question in pieces, cut at numbers and months, so that a date in a heading is not taken for a row.
-    phrases = [p for p in ([_stem(w) for w in re.findall(r"[a-z]+", part)] for part in re.split(rf"[^a-z\s]+|\b{_MONTH}(?![a-z])", query.lower())) if p]
+    # The question in pieces, cut at numbers and months, so that a date in a heading is not taken for a row,
+    # and without the statement's name, which is a row only in a table of contents.
+    phrases = [p for p in ([_stem(w) for w in re.findall(r"[a-z]+", part)] for part in re.split(rf"[^a-z\s]+|\b{_MONTH}(?![a-z])", _STATEMENT.sub(" 0 ", query).lower())) if p]
     report = bool(_REPORT.search(query))
     for i, title, content in tables:
         name = [_stem(w) for w in terms(title)]
@@ -83,7 +85,7 @@ def named_tables(query: str, tables: list[tuple[int, str, str]], page: str = "")
         rows = {w for w in asked - set(name) - _FORM if not w.isdigit()}
         held = rows & {_stem(w) for w in terms(content.split("\n\n", 1)[-1])}
         # "Final standings" says more than the page's own name, which every table on the page carries.
-        special = len({w for w in name if w in asked and w not in common and not w.isdigit()})
+        special = len({w for w in name if w in asked and w not in common and not w.isdigit() and not _WHEN.fullmatch(w)})
         if not special and "| --- | --- | --- |" not in content:  # A page's two-column info box is named after the page, not after the question.
             continue
         statement = report and bool(_STATEMENT.search(title))

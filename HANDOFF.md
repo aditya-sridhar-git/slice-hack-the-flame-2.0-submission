@@ -1,13 +1,13 @@
 # Handoff: where we are and how to continue
 
-Written 26 December 2026, evening. Branch: `aditya-40`.
+Written 26 December 2026, evening. Branch: `aaryan-40`.
 
 ## The short version
 
 - We are building a search engine for AI agents for Hack the Flame 2.0. Theme: "Build a search engine for agents".
 - The engine works end to end. It answers three calls: `find` (which pages), `inspect` (which parts of a page), `open` (the exact text).
 - Best practice score so far: **25 of 40** (run 11), first on the practice board at that time.
-- The code on this branch is newer than run 11: it also has Aaryan's `aaryan-20` commit and the Gemini changes below. It has **not** had a practice run yet.
+- The code on this branch is newer than run 11: it builds on `aditya-40` with the changes listed under "What changed on `aaryan-40`". It has **not** had a practice run yet.
 - The one-time **final run has not been used**. Only start it when the whole team agrees.
 
 ## Rules we agreed
@@ -27,12 +27,12 @@ Dates: finals open 26 Dec 18:00 IST, deadline 27 Dec 17:00 IST. Our own plan: fe
 Needs Python 3.12+, [uv](https://docs.astral.sh/uv/), Node, and Git Bash on Windows.
 
 ```sh
-git switch aditya-40
+git switch aaryan-40
 uv sync
 cp .env.example .env      # then fill in the keys; get them privately, not through git
 ```
 
-Run the tests (154, no network or keys needed):
+Run the tests (214, no network or keys needed):
 
 ```sh
 .venv/Scripts/python -m pytest -q engine/tests
@@ -114,6 +114,19 @@ Pages and vectors are kept in memory only. Nothing is indexed ahead of time. The
 - **Fewer Gemini requests:** ranking also chooses the passage in the first page, and the question and passages share one embedding request. In a side-by-side test of 10 searches, 41 requests instead of 55.
 - **Slow models:** a backup request now goes to another model, never to the one that is already hanging.
 - **From `aaryan-20`:** a second download when a page stalls, a time limit on `inspect`, shorter rests after 503, waiting for a key that is back soon, the best four passages together when Gemini gives no order, 40 pages judged on a site search, and clearer wording for "the edition before".
+
+## What changed on `aaryan-40`
+
+- **Gemini requests:** small questions of the same kind that arrive together share one request, identical questions are sent once, vectors are grouped, and all six keys take turns. Models that have actually answered go first; before, used-up and slow models took most requests. 11 version searches went from 62 text requests to 28. The full rehearsal went from 123 text and 27 vector requests to 101 and 7.
+- **Finance tables:** the real statement now beats footnotes and tables of contents that mention it. Right on 19 of 19 checked filings (3 of the first 18 were wrong before), and on all 9 filings found for ten companies not looked at before.
+- **Medal and standings tables:** a page whose table has a row for the subject comes before a page about the subject. Several addresses of one article count as one result.
+- **Versions:** "as of" dates are read by code, and an answer from after that date is asked again. Pages that give the release day come first.
+- **Pages that refuse us:** the text that comes with the Tavily search is used as a fallback, at no extra search cost.
+- **Wikipedia refuses our direct visits** (403, robot policy) on Aaryan's machine. Its policy asks robots for a contact. Set `BOT_CONTACT` in `.env` to a public page to follow it; whether that lifts the block is not tested.
+
+Checks on 26 December, on Aaryan's machine, with vectors mostly used up: `bench/blind.py` 17 of 18 first (`aditya-40` got 9 in the same conditions; the set was also used to find the finance bug, so it is no longer fully blind), `bench/regression.py` 11 of 12 first, `bench/wording.py` 30 of 30, official local check passed. A private rehearsal of the 40 practice tasks had the right page and passage first for 47 of 52 searches. That is not a benchmark score: it does not judge the final answer.
+
+Still weak: A1-18 Saskatchewan and A1-23 Morocco are wrong; A5-07 ACL, A5-12 Go and one B9-1 role vary between tries.
 
 ## Do this next
 

@@ -111,3 +111,10 @@ def test_a_footnote_that_mentions_the_statement_is_not_the_statement():
     assert named_tables("Acme FY2021 Form 10-K consolidated balance sheets total assets June 30, 2021", t)[0] == 2
     t[1] = (2, "Consolidated Statements of Financial Position", "x\n\n| | 2021 | 2020 |\n| --- | --- | --- |\n| Inventory | 1 | 2 |\n| Total current assets | 5 | 6 |")
     assert named_tables("Acme FY2021 Form 10-K inventory and total current assets January 29, 2022", t)[0] == 2
+
+
+def test_a_table_of_contents_is_not_the_statement():
+    from engine.rank import named_tables
+    t = [(1, "For the Fiscal Year Ended January 31, 2020", "x\n\n|  | Page |  |\n| --- | --- | --- |\n| Consolidated Balance Sheet | 52 | 2020 |\n| Inventories | 60 |  |"),
+         (2, "Consolidated Balance Sheets", "x\n\n| (millions) | 2020 | 2019 |\n| --- | --- | --- |\n| Inventories | 44 | 45 |\n| Total assets | 5 | 6 |")]
+    assert named_tables("Acme Form 10-K fiscal year ended January 31, 2020 consolidated balance sheet inventories", t)[0] == 2
