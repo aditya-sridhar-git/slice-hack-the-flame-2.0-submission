@@ -56,7 +56,6 @@ class Gemini:
         deadline = time.monotonic() + seconds
         tried: set[tuple[int, str]] = set()
         running: set[asyncio.Task] = set()
-        busy: dict[asyncio.Task, str] = {}
 
         async def attempt(key: int, model: str, limit: float) -> dict | None:
             started = time.monotonic()
@@ -66,11 +65,7 @@ class Gemini:
             except (TimeoutError, httpx.HTTPError):
                 if limit >= self.attempt_seconds:  # Only blame the model if it had a full attempt.
                     self._bench(key, model, 0, "")
-                self.speed[model] = max(self.speed.get(model, 0), time.monotonic() - started)
                 return None
-            except asyncio.CancelledError:  # Another model was faster: remember how long this one had already taken.
-                self.speed[model] = max(self.speed.get(model, 0), time.monotonic() - started)
-                raise
             if r.status_code == 200:
                 took = time.monotonic() - started
                 self.speed[model] = 0.7 * self.speed.get(model, took) + 0.3 * took
@@ -81,16 +76,12 @@ class Gemini:
         try:
             while self.keys:
                 left = deadline - time.monotonic()
-                # When a model hangs it hangs on every key, so what starts beside it is another model.
-                waiting_on = [busy[t] for t in running]
-                combo = next((c for c in self._combos(models) if c not in tried and c[1] not in waiting_on), None) if len(running) < 3 else None
+                combo = next((c for c in self._combos(models) if c not in tried), None) if len(running) < 3 else None
                 if left < 0.2 or (combo is None and not running):
                     break
                 if combo:
                     tried.add(combo)
-                    task = asyncio.create_task(attempt(*combo, min(left, self.attempt_seconds)))
-                    busy[task] = combo[1]
-                    running.add(task)
+                    running.add(asyncio.create_task(attempt(*combo, min(left, self.attempt_seconds))))
                 # A slow answer is not waited for: another key and model starts alongside it.
                 done, running = await asyncio.wait(running, timeout=min(left, self.hedge_seconds if len(running) < 3 else left), return_when=asyncio.FIRST_COMPLETED)
                 for t in done:
@@ -111,10 +102,10 @@ class Gemini:
         except (KeyError, IndexError, ValueError, TypeError):
             raise LLMUnavailable("Gemini sent an unreadable answer.") from None
 
-    async def embed(self, texts: list[str], kinds: list[str], seconds: float) -> list[list[float]]:
+    async def embed(self, texts: list[str], kind: str, seconds: float) -> list[list[float]]:
         if not texts:
             return []
-        reqs = [{"model": f"models/{EMBED_MODEL}", "content": {"parts": [{"text": t[:6000]}]}, "taskType": kind, "outputDimensionality": DIM} for t, kind in zip(texts, kinds)]
+        reqs = [{"model": f"models/{EMBED_MODEL}", "content": {"parts": [{"text": t[:6000]}]}, "taskType": kind, "outputDimensionality": DIM} for t in texts]
         data = await self._call([EMBED_MODEL], "batchEmbedContents", {"requests": reqs}, seconds)
         try:
             return [e["values"] for e in data["embeddings"]]

@@ -54,7 +54,6 @@ def named_tables(query: str, tables: list[tuple[int, str, str]], page: str = "")
 
     Given (number, title, content). At most two, the second only for rows the first lacks. Empty when nothing fits clearly."""
     line = [_stem(w) for w in terms(query)]
-    years = set(re.findall(r"(?:19|20)\d\d\b", query))
     asked, best, common = set(line), [], {_stem(w) for w in terms(page)}
     for i, title, content in tables:
         name = [_stem(w) for w in terms(title)]
@@ -71,14 +70,12 @@ def named_tables(query: str, tables: list[tuple[int, str, str]], page: str = "")
             body = " ".join(_stem(w) for w in re.findall(r"[a-z0-9]+", content.split("\n\n", 1)[-1].lower()))
             pairs = sum(f" {a} {b} " in f" {body} " for a, b in zip(line, line[1:]) if {a, b} & rows)
             other = len({w for w in name if w not in asked and w not in common})
-            # A restated table for another year has the same name and rows, so the year asked for comes first.
-            dated = len(years & set(re.findall(r"\b(?:19|20)\d\d\b", title + " " + content)))
-            best.append(((dated, special, pairs, len(held), -other, run), len(held), -i, held, rows))
+            best.append(((pairs, len(held), special - 0.5 * other, run, special), len(held), -i, held, rows))
     if not best:
         return []
     best.sort(key=lambda b: b[:3], reverse=True)
     run, n, i, held, rows = best[0]
-    if not held or n < 0.4 * len(rows) and not (run[1] >= 2 and n):
+    if not held or n < 0.4 * len(rows) and not (run[4] >= 2 and n):
         return []
     more = max((b for b in best[1:] if tables_title(tables, -b[2]) == tables_title(tables, -i)), key=lambda b: len(b[3] - held), default=None)
     return [-i] + ([-more[2]] if more and more[3] - held else [])

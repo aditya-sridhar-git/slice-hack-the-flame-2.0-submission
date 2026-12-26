@@ -77,32 +77,3 @@ async def test_a_used_up_daily_allowance_is_left_alone_until_it_returns():
     g = gemini(lambda k, m: 200)
     g._bench(0, "m1", 429, daily); g._bench(1, "m1", 429, '{"quotaId": "RequestsPerMinute", "retryDelay": "12s"}')
     assert g.rest[(0, "m1")] - time.monotonic() > 83000 and 10 < g.rest[(1, "m1")] - time.monotonic() <= 13
-
-
-async def test_a_hanging_model_is_backed_up_by_another_model_and_then_tried_last():
-    asked = []
-
-    async def handler(request):
-        model = str(request.url).split("/models/")[1].split(":")[0]
-        asked.append(model)
-        if model == "stuck":
-            await asyncio.sleep(5)
-        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": '{"a": 1}'}]}}]})
-    g = Gemini(["k1", "k2", "k3"], ["stuck", "good"], httpx.AsyncClient(transport=httpx.MockTransport(handler)), hedge_seconds=0.05)
-    g.speed = {"stuck": 0.01, "good": 1.0}
-    assert await g.json("p", {}, 2) == {"a": 1} and asked == ["stuck", "good"]
-    await asyncio.sleep(0)
-    g.speed["good"] = 0.01
-    assert await g.json("p", {}, 2) == {"a": 1} and asked[2] == "good"
-
-
-async def test_question_and_passages_share_one_embedding_request():
-    import json
-    sent = []
-
-    def handler(request):
-        sent.append(json.loads(request.content)["requests"])
-        return httpx.Response(200, json={"embeddings": [{"values": [1.0]} for _ in sent[-1]]})
-    g = Gemini(["k1", "k2"], ["m"], httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-    assert len(await g.embed(["q", "a", "b"], ["RETRIEVAL_QUERY", "RETRIEVAL_DOCUMENT", "RETRIEVAL_DOCUMENT"], 2)) == 3
-    assert len(sent) == 1 and [r["taskType"] for r in sent[0]] == ["RETRIEVAL_QUERY", "RETRIEVAL_DOCUMENT", "RETRIEVAL_DOCUMENT"]

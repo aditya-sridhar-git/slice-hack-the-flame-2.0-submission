@@ -80,24 +80,3 @@ def test_mirrors_and_translations_lead_to_the_real_page():
     assert original_address("https://example.org/wiki/X") == "https://example.org/wiki/X"
     assert english_edition("https://docs.example.org/zh-hans/5.2/notes/") == "https://docs.example.org/en/5.2/notes/"
     assert english_edition("https://example.org/it-support") is None and english_edition("https://example.org/en/a") is None
-
-
-def test_the_year_asked_for_beats_a_restated_table_of_another_year():
-    from engine.rank import named_tables
-    row = "| Property, plant and equipment, net | 1 |\n| Total assets | 2 |"
-    t = [(1, "Consolidated Statement of Financial Position, Balance sheets", f"x\n\n| | December 31, 2017 | As restated |\n{row}"),
-         (2, "Consolidated Statements of Financial Position", f"x\n\n| December 31, | 2018 | 2017 |\n{row}")]
-    assert named_tables("Acme FY2018 Consolidated Statements of Financial Position property plant and equipment net December 31 2018", t)[0] == 2
-
-
-def test_the_ranking_asked_for_beats_another_ranking_on_the_page():
-    from engine.rank import named_tables
-    head = "x\n\n| Rank | Name | Population |\n| --- | --- | --- |\n"
-    t = [(1, "2010 census > City rankings", head + "| 18 | Detroit, Michigan state | 713,777 |"), (2, "2010 census > State rankings", head + "| 8 | Michigan | 9,883,640 |")]
-    assert named_tables("2010 census state rankings Michigan population", t, "2010 census")[0] == 2
-
-
-def test_test_sets_are_recognised_and_ordinary_help_pages_are_not():
-    from engine.service import is_answer_key
-    assert is_answer_key('{"question": "a", "answer": "b"}\n' * 3) and is_answer_key("Q1. Expected answer: 5. " * 3)
-    assert not is_answer_key("Frequently asked questions. Question: how long? Answer: two days. " * 5)

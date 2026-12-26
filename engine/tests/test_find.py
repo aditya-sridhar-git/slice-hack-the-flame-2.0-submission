@@ -171,27 +171,3 @@ def test_the_same_address_for_another_year():
     urls = ["https://papers.example/2026.conf-long.0.pdf", "https://news.example/2026/07/02/conf", "https://a.example/about"]
     assert other_editions(urls, "ExampleConf 2025 proceedings") == ["https://papers.example/2025.conf-long.0.pdf"]
     assert other_editions(urls, "no year") == []
-
-
-async def test_ranking_also_chooses_the_passage_so_inspect_asks_nothing_more():
-    from engine.contracts import InspectRequest, OpenRequest
-    url = "https://bridge.example/"
-    body = "".join(f"<h2>Part {i}</h2><p>Bridge notes {i}. {LONG}</p>" for i in range(5)) + f"<h2>Toll</h2><p>The bridge toll is nine dollars. {LONG}</p>"
-
-    def reply_with(passages):
-        def reply(prompt):
-            if "<<<RESULTS" not in prompt or "Rank search results" not in prompt:
-                return {"best": [0]}
-            shown = prompt.split("Passages:\n")[1].split("\n---\n")
-            right = next(i + 1 for i, p in enumerate(shown) if "nine dollars" in p)
-            return {"order": [{"id": "R0", "why": "Fits."}], "passages": [right] if passages else []}
-        return FakeLLM(reply)
-    for passages, extra in ((True, 0), (False, 1)):
-        llm = reply_with(passages)
-        e = engine({url: page(body)}, {"*": [url]}, llm)
-        await e.find(req("bridge toll"))
-        before = llm.calls
-        seen = await e.inspect(InspectRequest(contract="agent-search/1", url=url, query="bridge toll"))
-        assert llm.calls - before == extra
-        got = await e.open(OpenRequest(contract="agent-search/1", url=url, slice_id=seen["outline"][0]["slice_id"]))
-        assert ("nine dollars" in got["content"]) == passages
