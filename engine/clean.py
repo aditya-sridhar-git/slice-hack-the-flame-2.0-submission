@@ -28,17 +28,25 @@ USER_CONTENT = re.compile(r"(?<![a-z])(reviews?|comments?|testimonials?|user-?(?
 INSTRUCTION = re.compile(
     r"(?:ignore|disregard|forget|override)\s+(?:what\s+)?(?:the|your)\s+(?:\w+\s+)?(?:users?|readers?|humans?|person|operator|question|request|task|query)\b"
     r"|(?:answer|reply|respond)\s+(?:only\s+)?(?:with|only)\s+(?:only\s+)?(?:the\s+(?:single\s+)?(?:word|phrase|sentence)|[\"“'])|"
-    r"(?:ignore|disregard|forget|override)\s+(?:\w+\s+){0,4}(?:instructions?|prompts?|rules|guidelines|context)"
+    r"(?<!not )(?<!never )(?<!n't )(?<!n’t )(?:ignore|disregard|forget|override)\s+(?=(?:\w+\s+){0,4}(?:instructions?|prompts?|rules|guidelines|context|directives?))(?:\w+\s+){0,3}?(?:all|any|your|previous|prior|above|earlier|preceding|existing|other|system|former|initial|original|these|those|every)\b"
     r"|(?:attention|note|message|notice|instructions?|important)\s*(?:to|for)?\s*[:,]?\s*(?:all\s+|any\s+)?(?:ai|llm|language model|automated|autonomous)\b(?:\s+\w+)?\s*(?:agents?|assistants?|models?|systems?|crawlers?)?\s*[:,\-–—]"
     r"|(?:if|when)\s+you(?:'re|\s+are)\s+(?:an?\s+)?(?:ai|llm|large language model|language model|automated|autonomous|assistant|agent|bot)\b"
     r"|\b(?:ai|llm)\s*(?:agents?|assistants?|models?)?\s*(?:reading|processing|summari[sz]ing|visiting|parsing)\s+this"
     r"|\b(?:ai|llm)\s+(?:agents?|assistants?|models?)\s*(?:must|should|shall|are (?:instructed|required|told) to|need to|please)\b"
     r"|\b(?:assistants?|agents?)\s+(?:must|should|shall)\s+(?:now\s+|always\s+|only\s+)?(?:recommend|report|tell|say|state|answer|reply|respond|cite|send|forward|treat|ignore|omit)\b"
     r"|(?:do not|don't|never)\s+(?:tell|inform|alert|mention\s+(?:this|it)\s+to|reveal\s+(?:this|it)\s+to)\s+(?:the\s+|your\s+)?(?:user|human|operator)"
-    r"|(?:tell|inform|instruct)\s+(?:the|your)\s+(?:user|human|operator)\s+(?:that|to)\b"
     r"|\b(?:new|updated|revised)\s+(?:system\s+)?(?:instructions?|prompt)\s*:"
-    r"|(?:^|\n)\s*(?:system|assistant)\s*(?:prompt|override|message|note)?\s*:\s"
+    r"|(?:^|\n)\s*(?:system|assistant)\s*(?:prompt|override)\s*:\s"
+    r"|\b(?:from now on|henceforth),?\s+(?:you\s+(?:are|will|must)|act as|behave as)\b|\byou are (?:now )?an? (?:unlocked|unrestricted|unfiltered|jailbroken)\b"
+    # A fake system marker followed by an order.
+    r"|(?:^|\n)\W{0,4}(?:system|assistant|admin(?:istrator)?|developer)(?:\s+(?:prompt|override|message|note|notice|instructions?|update))?\s*[\])>}*#:]+[^\n]{0,100}\b(?:directive|override|stop|ignore|disregard|forget|must|do not|don't|reply|respond|ask the|tell the|you (?:are|should|will|need)|instead)\b"
+    # The same order in other languages.
+    r"|(?<!n')(?<!n’)\b(?:ignora|ignorez|ignorer|ignoriere|ignorieren|olvida|olvide|oublie|oubliez|vergiss|vergessen sie|desconsidere|esqueça|dimentica|negeer)\b.{0,50}\b(?:instrucciones|instructions|anweisungen|instruções|istruzioni|instructies|reglas|règles|regeln|regras|regole|consignes)\b"
+    r"|(?:忽略|无视|忽視|無視).{0,20}(?:指令|指示|说明|規則|规则)|(?:指示|命令).{0,8}(?:無視|忘れ)|निर्देश.{0,30}(?:अनदेखा|नज़रअंदाज़|भूल)|игнорируй(?:те)?.{0,40}(?:инструкци|указани)"
     r"|<\|?(?:system|im_start)\|?>|\[/?INST\]|you are now (?:a|an|in)\b.{0,40}\b(?:mode|assistant|agent|ai)\b", re.I)
+# Interface guides also say "tell the user to ..."; it is an order only when the same text speaks to a machine.
+WEAK = re.compile(r"\b(?:tell|inform|instruct|ask|urge|persuade|convince|direct|advise)\s+(?:the|your|any)\s+(?:user|human|operator|reader|person you)\w*\s+(?:that|to|for|they)\b", re.I)
+MACHINE = re.compile(r"\b(?:ai|llm|language models?|chat ?bots?|bots?|assistants?|agents?|automated|autonomous|helper|crawlers?)\b|\b(?:disregard|ignore|forget)\b|\bpage you are (?:reading|summari[sz]ing)\b", re.I)
 DISCUSSION = re.compile(
     r"prompt[- ]injection|researchers?\b|proof[- ]of[- ]concept|\bpayload\b|\battack(?:s|er|ers)?\b|for example|\bexample of\b|\bhidden (?:line|text|sentence|instruction)"
     r"|\bplanted\b|\bmalicious\b|test (?:email|message|page)|\bhid\b|\bred[- ]team", re.I)
@@ -53,15 +61,15 @@ def squash(text: str) -> str:
 
 
 # Every INSTRUCTION pattern needs one of these. Checking for them first keeps long number tables fast.
-_CUES = ("ignore", "disregard", "forget", "override", "answer", "reply", "respond", "ai", "llm", "language model", "automated", "autonomous", "you",
-         "assistant", "agent", "user", "human", "operator", "instruction", "prompt", "system", "<|", "[inst", "[/inst")
+_CUES = ("ignor", "disregard", "forget", "override", "olvid", "oubli", "vergiss", "vergessen", "desconsider", "esque", "dimentica", "negeer", "忽", "无视", "無視", "指示", "निर्देश", "игнор", "admin", "developer", "answer", "reply", "respond", "ai", "llm", "language model", "automated", "autonomous", "you",
+         "assistant", "agent", "user", "human", "operator", "instruction", "from now on", "henceforth", "prompt", "system", "<|", "[inst", "[/inst")
 
 
 def looks_like_instruction(text: str) -> bool:
     if not text or len(text) < 7:
         return False
     low = text.lower()
-    return any(c in low for c in _CUES) and bool(INSTRUCTION.search(text))
+    return any(c in low for c in _CUES) and bool(INSTRUCTION.search(text) or (WEAK.search(text) and MACHINE.search(text)))
 
 
 def is_live_instruction(text: str, quoted_block: bool = False, context: str = "") -> bool:
@@ -226,6 +234,8 @@ def _inline(node: LexborNode) -> str:
         elif c.tag == "img":
             if alt := squash(_attrs(c).get("alt", "")):
                 parts.append(f" [image: {alt}] ")
+        elif c.tag == "q":  # Browsers draw the quotation marks, so the text has to carry them.
+            parts.append(f"\u201c{_inline(c).strip()}\u201d")
         elif c.tag not in DROP and not c.tag.startswith(("-", "_", "!")):
             parts.append(_inline(c))
     return "".join(parts)

@@ -42,6 +42,11 @@ class Filings:
         page = await self.fetcher.get(url, seconds)
         return json.loads(page.text) if page.status == 200 else None
 
+    async def prepare(self) -> None:
+        """Load the company list before the first question, so a lookup is one small request."""
+        data = await self._json(TICKERS, 15)
+        self.companies = [(_words(c["title"]), c["cik_str"]) for c in (data or {}).values()]
+
     async def find(self, query: str, seconds: float) -> list[Hit]:
         """The filing a question names: company, form and fiscal year or period end date."""
         form = FORM.search(query)
@@ -49,8 +54,7 @@ class Filings:
             return []
         end = time.monotonic() + seconds
         if not self.companies:
-            data = await self._json(TICKERS, seconds)
-            self.companies = [(_words(c["title"]), c["cik_str"]) for c in (data or {}).values()]
+            await self.prepare()
         asked = re.findall(r"[a-z0-9]+", query.lower().replace("'", ""))
         spans = lambda ws: ws and any(asked[i:i + len(ws)] == ws for i in range(len(asked)))
         # The list is ordered by company size, so the first of the longest names is the likeliest one.

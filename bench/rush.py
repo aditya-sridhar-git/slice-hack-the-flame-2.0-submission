@@ -2,6 +2,7 @@
 import asyncio, json, sys, time
 from concurrent.futures import ProcessPoolExecutor
 sys.path.insert(0, "."); sys.stdout.reconfigure(encoding="utf-8")
+import logging; logging.basicConfig(level=logging.WARNING); logging.getLogger("engine").setLevel(logging.INFO)
 from engine.api import build_engine
 from engine.contracts import FindRequest, InspectRequest, OpenRequest
 
@@ -18,8 +19,8 @@ async def one(e, q, role):
 
 async def main():
     rows = [json.loads(l)["request"] | {"p": json.loads(l)["path"]} for l in open(sys.argv[1], encoding="utf-8")]
-    pool = ProcessPoolExecutor(4); [f.result() for f in [pool.submit(pow, 2, 2) for _ in range(8)]]
-    e = build_engine(pool); await e.llm.warm_up()
+    pool = ProcessPoolExecutor(8); [f.result() for f in [pool.submit(pow, 2, 2) for _ in range(16)]]
+    e = build_engine(pool); await e.prepare()
     print(*await asyncio.gather(*(one(e, r["query"], r.get("role")) for r in rows if r["p"] == "/find" and not r.get("source"))), sep="\n")
 
 if __name__ == "__main__":

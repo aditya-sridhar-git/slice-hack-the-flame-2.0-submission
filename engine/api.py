@@ -1,6 +1,7 @@
 """HTTP entry point: POST /find, /inspect and /open on 127.0.0.1."""
 from __future__ import annotations
 
+import os
 import argparse
 import asyncio
 import json
@@ -45,7 +46,7 @@ def create_app(engine: Engine | None = None, trace_file: Path | None = None) -> 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         if isinstance(engine.llm, Gemini):  # The port opens after this, so the first call already knows the fast models.
-            await engine.llm.warm_up()
+            await engine.prepare()
         yield
 
     app = FastAPI(title="Slice", lifespan=lifespan)
@@ -107,8 +108,9 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     if a.trace:
         a.trace.parent.mkdir(parents=True, exist_ok=True)
-    workers = ProcessPoolExecutor(4)
-    for f in [workers.submit(build_doc, Fetched("http://x/", 200, "text/html", "<p>warm</p>")) for _ in range(8)]:
+    size = max(2, min(8, (os.cpu_count() or 4) // 2))
+    workers = ProcessPoolExecutor(size)
+    for f in [workers.submit(build_doc, Fetched("http://x/", 200, "text/html", "<p>warm</p>")) for _ in range(size * 2)]:
         f.result()
     uvicorn.run(create_app(build_engine(workers), a.trace), host="127.0.0.1", port=a.port, log_level="warning")
 

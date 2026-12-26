@@ -5,6 +5,7 @@ Never tune the engine to these questions; replace them when they have been looke
 import asyncio, re, sys, time
 from concurrent.futures import ProcessPoolExecutor
 sys.path.insert(0, "."); sys.stdout.reconfigure(encoding="utf-8")
+import logging; logging.basicConfig(level=logging.WARNING); logging.getLogger("engine").setLevel(logging.INFO)
 from engine.api import build_engine
 from engine.contracts import FindRequest, InspectRequest, OpenRequest
 
@@ -44,8 +45,8 @@ async def one(e, name, query, role, source, fact):
 
 
 async def main():
-    pool = ProcessPoolExecutor(4); [f.result() for f in [pool.submit(pow, 2, 2) for _ in range(8)]]
-    e = build_engine(pool); await e.llm.warm_up()
+    pool = ProcessPoolExecutor(8); [f.result() for f in [pool.submit(pow, 2, 2) for _ in range(16)]]
+    e = build_engine(pool); await e.prepare()
     rows = await asyncio.gather(*(one(e, *c) for c in CASES))
     for n, ok, took, note in rows:
         print(f"{'FIRST' if ok == 1 else f'in top {ok}' if ok else 'MISS':9} {took:5.1f}s {n:16} {note}")

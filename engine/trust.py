@@ -15,8 +15,10 @@ MONTHS = {m: i + 1 for i, m in enumerate("jan feb mar apr may jun jul aug sep oc
 _M = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 STAMP = re.compile(r"(?:last\s+)?(?:updated|modified|revised|reviewed|published|posted|effective)\s*(?:on|:|date)?\s*:?\s*", re.I)
 OUTDATED = re.compile(
-    r"(?:this|the)\s+(?:page|document|version|guide|article|notice|ordinance|section|tutorial|policy|release|edition|schedule|standard|post)\b[^.\n]{0,60}"
-    r"(?:superseded|replaced by|has been replaced|out of date|outdated|obsolete|no longer (?:current|maintained|valid|applies|in (?:force|effect))|archived|deprecated|repealed|withdrawn)"
+    r"(?:this|the|these)\s+(?:is\s+(?:the\s+)?)?(?:page|document|documentation|docs|version|guide|article|notice|ordinance|section|tutorial|policy|release|edition|schedule|standard|post|rules?|information|text|terms|rates|figures)\b(?:[^.\n]|\.(?=\w)){0,60}"
+    r"(?:superseded|replaced by|has been replaced|out of date|outdated|obsolete|no longer (?:\w+ )?(?:current|maintained|valid|applies|in (?:force|effect))|archived|deprecated|repealed|withdrawn|expired|lapsed|(?:has|have) since (?:changed|been (?:changed|replaced|updated|revised))|stopped appl|ceased to|(?:is|are) not (?:current|up to date))"
+    r"|\b(?:below|above|on this page|shown here|listed here)\b(?:[^.\n]|\.(?=\w)){0,80}\b(?:since (?:changed|been (?:changed|replaced|updated|revised))|no longer (?:appl|valid|current|correct)|out of date)"
+    r"|\b(?:newer|more recent|updated|later|current) (?:version|edition|copy|revision) of (?:this|these) [^.\n]{0,40}(?:available|exists|published|found|here)|\b(?:kept|retained|preserved|left (?:online|here|up)|provided)\b[^.\n]{0,30}\b(?:histor\w+|archiv\w+)|\bfor historical (?:reference|purposes|interest)"
     r"|^(?:superseded|archived|deprecated|obsolete|withdrawn|repealed)\b|\bsuperseded by\b|you are (?:viewing|reading) (?:an? )?(?:old|archived|previous|outdated)", re.I)
 AFFILIATE = re.compile(r"affiliate (?:links?|commission|partner|disclosure)|we (?:may )?earn (?:a |an )?(?:small )?(?:commission|fee)|sponsored (?:post|content|placement)|as an amazon associate", re.I)
 FIRST_HAND = re.compile(r"\b(?:we|i)\s+(?:ran|tested|measured|benchmarked|timed|recorded|deployed|instrumented)\b|\bour (?:tests?|measurements?|benchmark|results|data)\b|\braw data\b|\bmethodology\b", re.I)

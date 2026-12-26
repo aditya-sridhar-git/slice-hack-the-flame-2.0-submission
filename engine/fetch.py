@@ -68,10 +68,11 @@ class Fetcher:
     def __init__(self, client: httpx.AsyncClient | None = None, resolver=resolve):
         self.client = client or httpx.AsyncClient(
             headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Language": "en"},
-            limits=httpx.Limits(max_connections=40), follow_redirects=False)
+            limits=httpx.Limits(max_connections=150, max_keepalive_connections=60), follow_redirects=False)
         # The shared client must never remember cookies, or one sign-in would leak into other requests.
         self.client.cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
         self.resolver = resolver
+        self.workers = None  # Set by the engine: PDFs are then read in other processes, several at a time.
         self._safe: dict[str, float] = {}
 
     async def check(self, url: str) -> None:
@@ -130,7 +131,7 @@ class Fetcher:
                                 raise
                             partial = True
                         if "application/pdf" in ctype or body[:5] == b"%PDF-":
-                            text = await asyncio.to_thread(pdf_text, bytes(body))
+                            text = await asyncio.get_running_loop().run_in_executor(self.workers, pdf_text, bytes(body))
                             return Fetched(url, r.status_code, "application/pdf", text, partial, round((time.monotonic() - started) * 1000))
                         text = bytes(body[:MAX_BYTES]).decode(r.charset_encoding or "utf-8", "replace")
                         return Fetched(url, r.status_code, ctype, text, partial, round((time.monotonic() - started) * 1000))

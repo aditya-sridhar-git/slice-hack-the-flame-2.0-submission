@@ -61,7 +61,8 @@ def is_login_wall(page: Fetched, cleaned: Cleaned | None = None) -> bool:
         cleaned = clean_html(page.text)
     size = len(cleaned.text)
     password = re.search(r"<input[^>]+type\s*=\s*[\"']?password", page.text, re.I)
-    if password and size < 1500:
+    # A sign-in box beside real content is an ordinary page with a login corner.
+    if password and (size < 600 or (size < 1500 and WALL.search(cleaned.text + " " + cleaned.title))):
         return True
     if size < 1200 and WALL.search(cleaned.text + " " + cleaned.title):
         return True
@@ -157,6 +158,8 @@ def build_doc(page: Fetched) -> Doc:
 class Engine:
     def __init__(self, fetcher: Fetcher, tavily: Tavily | None, llm: Gemini | None, workers: Executor | None = None):
         self.workers = workers  # Parsing is heavy; separate processes keep simultaneous calls fast.
+        if isinstance(fetcher, Fetcher):
+            fetcher.workers = workers
         self.fetcher, self.tavily, self.llm = fetcher, tavily, llm
         self.roles = Roles(llm)
         self.docs: OrderedDict[str, Doc] = OrderedDict()
@@ -167,6 +170,10 @@ class Engine:
         self.hints: OrderedDict[str, tuple[int, str]] = OrderedDict()  # url + query -> (place, what the role needs)
         self.seen_urls: OrderedDict[str, set[str]] = OrderedDict()  # Open-web results -> words of the question that found them.
         self.trace: list[dict] = []
+
+    async def prepare(self) -> None:
+        """Everything slow that can be done before the first question."""
+        await asyncio.gather(*([self.llm.warm_up()] if isinstance(self.llm, Gemini) else []), *(i.prepare() for i in self.indexes if hasattr(i, "prepare")), return_exceptions=True)
 
     # ---- Pages -------------------------------------------------------------
 
@@ -213,14 +220,14 @@ class Engine:
         return doc
 
     async def _build(self, page: Fetched) -> Doc:
-        if self.workers and len(page.text) > 15000:
+        if self.workers and len(page.text) > 1500:
             # A big page keeps being read even if this call runs out of time, so the next call finds it ready.
             key = hashlib.sha256(f"{page.url}|{page.status}|{page.text}".encode("utf-8", "replace")).hexdigest()
             if key not in self.builds:
                 async def run() -> Doc:
                     return await asyncio.get_running_loop().run_in_executor(self.workers, build_doc, page)
                 self.builds[key] = asyncio.create_task(run())
-                while len(self.builds) > 40:
+                while len(self.builds) > 200:
                     self.builds.popitem(last=False)
             doc = await asyncio.shield(self.builds[key])
             doc.made = time.monotonic()
@@ -299,12 +306,13 @@ class Engine:
 
         async def lookup(index) -> list[Hit]:
             try:
-                return await index.find(req.query, 5)
+                return await index.find(req.query, 7)
             except Exception as e:
                 log.warning("index lookup failed: %s", type(e).__name__)
                 return []
 
         first, named = asyncio.create_task(search(req.query)), [asyncio.create_task(lookup(i)) for i in self.indexes if not req.source]
+        marks = [("start", left())]
         needs, extra = await self.roles.plan(req.query, req.role, 5 if req.source else 2)
         if not req.role and not req.source:
             seen = await first
@@ -316,13 +324,20 @@ class Engine:
         # A product's own site states its facts first-hand, so look there for what this role needs.
         own = own_site(req.query, found) if req.role and extra and not req.source else None
         own_searches = [extra[0], *(f"{subject(req.query)} {w}" for w in usual_for(req.role)[1][:1])] if own else []
-        lists = [found, *await asyncio.gather(*(search(q) for q in [*extra, *more]), *([search(q, own) for q in own_searches] if own else []))]
+        # One slow search must not use up the time needed to read the pages.
+        also = [asyncio.create_task(c) for c in [*(search(q) for q in [*extra, *more]), *([search(q, own) for q in own_searches] if own else [])]]
+        if also:
+            await asyncio.wait(also, timeout=max(1, left() - 9.5))
+        lists = [found, *(t.result() for t in also if t.done())]
+        for t in also:
+            t.cancel()
         if req.source and not any(lists):  # Simple site searches often need fewer words.
             words = sorted(terms(req.query), key=len, reverse=True)[:4]
             lists += await asyncio.gather(*(search(w) for w in words))
         exact = [h for t in named for h in await t]
         exact_keys = [canonical(h.url) for h in exact]
         lists.insert(0, exact)
+        marks.append(("searched", left()))
         hits: dict[str, Hit] = {}
         base: dict[str, float] = {}
         for hs in lists:
@@ -335,7 +350,7 @@ class Engine:
             # Pages seen for a closely related question count too: this year's file leads to last year's.
             asked = set(terms(req.query))
             related = [u for u, words in self.seen_urls.items() if len(asked & words) >= 0.6 * len(asked)]
-            for u in other_editions([*(hits[k].url for k in sorted(hits, key=lambda k: -base[k])[:14]), *related], needs + " " + " ".join(extra)):
+            for u in other_editions([*(hits[k].url for k in sorted(hits, key=lambda k: -base[k])[:14]), *related], " ".join(extra) if re.search(r"\b20\d\d\b", " ".join(extra)) else needs):
                 hits.setdefault(canonical(u), Hit(u))
                 base[canonical(u)] = max(base.get(canonical(u), 0), 0.2)
                 guessed.append(canonical(u))
@@ -360,6 +375,7 @@ class Engine:
         late = [t for n, (k, t) in enumerate(tasks.items()) if not t.done() and (n < 3 or k in guessed or k in exact_keys or OFFICIAL.search(urlsplit(hits[k].url).hostname or ""))]
         if late and left() > 9:
             await asyncio.wait(late, timeout=min(3.5 if guessed or exact else 2.5, left() - 7))
+        marks.append(("loaded", left()))
         docs: dict[str, Doc] = {}
         unread: set[str] = set()  # Only known from a search snippet.
         for k, t in tasks.items():
@@ -428,6 +444,7 @@ class Engine:
             for i in keep:
                 owner.append(k); pool.append(sl[i])
         scores = await self.rank_slices(want, pool, min(2, left() - 6.5), 8)
+        marks.append(("scored", left()))
         best: dict[str, list[int]] = {}
         for i in sorted(scores, key=lambda i: -scores[i]):
             best.setdefault(owner[i], []).append(i)
@@ -441,10 +458,14 @@ class Engine:
                           "signals": "; ".join((["the exact document the query names, from the official register"] if k in exact_keys else []) + trust[k][1] + (["unofficial copy"] if original[k] else []) + (["needs a login"] if docs[k].walled else []) + (["the subject's own website"] if own and (urlsplit(docs[k].url).hostname or "").endswith(own) else [])),
                           "passages": "\n---\n".join(clip(t, 1300 if i == 0 else 600) for i, t in enumerate(tops)) or clip(hits[k].snippet, 400)})
         ranked = await self.roles.order(req.query, req.role, needs, cards, max(0.5, min(8, left() - 0.5)))
+        marks.append(("ordered", left()))
+        log.info("find timing %s ranked=%d", " ".join(f"{b[0]}={a[1] - b[1]:.1f}s" for a, b in zip(marks, marks[1:])), len(ranked))
         reasons = {order[i]: why for i, why in ranked}
         final = [order[i] for i, _ in ranked] + [k for k in order if k not in reasons]
         # An agent will read the first result, so it must be a page we could open; previews of a site come after the real one.
         final.sort(key=lambda k: (k in unread and k in reasons) + 2 * bool(PREVIEW.search(site(k) + ".")) if k in reasons else 3)
+        # When the question names one document and a public register has it, that document is the first result.
+        final.sort(key=lambda k: k not in exact_keys[:1])
         # Paid lists that copy each other go last, but stay listed.
         final.sort(key=lambda k: trust[k][0] < 0.4 and "earns from its links" in trust[k][1])
 

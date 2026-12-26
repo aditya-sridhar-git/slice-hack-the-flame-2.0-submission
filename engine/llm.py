@@ -21,7 +21,7 @@ class LLMUnavailable(Exception):
 class Gemini:
     def __init__(self, keys: list[str], models: list[str], client: httpx.AsyncClient | None = None, attempt_seconds: float = 8, hedge_seconds: float = 1.8):
         self.keys, self.models = [k for k in keys if k], [m for m in models if m]
-        self.client = client or httpx.AsyncClient(limits=httpx.Limits(max_connections=20))
+        self.client = client or httpx.AsyncClient(limits=httpx.Limits(max_connections=60))
         self.attempt_seconds, self.hedge_seconds = attempt_seconds, hedge_seconds
         self.rest: dict[tuple[int, str], float] = {}  # (key number, model) -> not before
         self.speed: dict[str, float] = {}
