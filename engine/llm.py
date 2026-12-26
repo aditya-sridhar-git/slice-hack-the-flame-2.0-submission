@@ -54,7 +54,7 @@ class Gemini:
             self.speed[model] = self.speed.get(model, 4) + 4
         log.warning("Gemini key %d with %s failed (%s); moving on", key + 1, model, status or "timeout")
 
-    async def _call(self, models: list[str], verb: str, body: dict, seconds: float) -> dict:
+    async def _call(self, models: list[str], verb: str, body: dict, seconds: float, at_once: int = 1) -> dict:
         deadline = time.monotonic() + seconds
         tried: set[tuple[int, str]] = set()
         running: set[asyncio.Task] = set()
@@ -96,7 +96,7 @@ class Gemini:
                     busy[task] = combo[1]
                     running.add(task)
                 # A slow answer is not waited for: another key and model starts alongside it.
-                done, running = await asyncio.wait(running, timeout=min(left, self.hedge_seconds if len(running) < 3 else left), return_when=asyncio.FIRST_COMPLETED)
+                done, running = await asyncio.wait(running, timeout=0 if combo and len(running) < at_once else min(left, self.hedge_seconds if len(running) < 3 else left), return_when=asyncio.FIRST_COMPLETED)
                 for t in done:
                     if t.result() is not None:
                         return t.result()
@@ -105,10 +105,11 @@ class Gemini:
                 t.cancel()
         raise LLMUnavailable("No Gemini key and model answered in time.")
 
-    async def json(self, prompt: str, schema: dict, seconds: float) -> dict | list:
+    async def json(self, prompt: str, schema: dict, seconds: float, at_once: int = 1) -> dict | list:
+        """`at_once` models are asked together and the first answer counts: for a step that everything after it depends on."""
         body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
                 "generationConfig": {"temperature": 0, "maxOutputTokens": 1500, "responseMimeType": "application/json", "responseSchema": schema}}
-        data = await self._call(self.models, "generateContent", body, seconds)
+        data = await self._call(self.models, "generateContent", body, seconds, at_once)
         try:
             parts = data["candidates"][0]["content"]["parts"]
             return json.loads("".join(p.get("text", "") for p in parts if not p.get("thought")))

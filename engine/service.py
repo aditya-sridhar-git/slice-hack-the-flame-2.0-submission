@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -15,7 +15,7 @@ from urllib.parse import urljoin, urlsplit
 
 from .clean import Block, Cleaned, clean_html, is_live_instruction, looks_like_instruction, split_sentences, squash
 from .contracts import Account, EngineError, FindRequest, InspectRequest, OpenRequest, add_warning, clip
-from .facts import Fact, about_version, birthplace, born_in, names_subject, one_version, pages_for_version, product_of, reputable, same_edition, same_page_of, series_asked
+from .facts import Fact, about_version, birthplace, born_in, names_subject, one_version, own_manual, pages_for_version, product_of, reputable, same_edition, same_page_of, series_asked
 from .fetch import Fetched, Fetcher
 from .llm import Gemini, LLMUnavailable
 from .rank import keyword_rank, merge, named_tables, rows_asked, rows_explained, subject_table, subject_tables, terms, vector_rank
@@ -151,7 +151,7 @@ def build_doc(page: Fetched) -> Doc:
             try:
                 text = json.dumps(json.loads(text), indent=1, ensure_ascii=False)
             except ValueError:
-                pass
+                self.load_ahead([got.url])
         warnings: list[dict] = []
         blocks = []
         for b in markdown_blocks(text):
@@ -391,7 +391,12 @@ class Engine:
         # These need no model, so they start at once; a search that waits for one is the first to be cut off when time runs short.
         named_by_query = named_site(req.query) if not (req.role or req.source) else None
         early = asyncio.create_task(search(req.query, named_by_query)) if named_by_query else None
-        thing = asyncio.create_task(about_it()) if not (req.role or req.source or req.account) else None
+        async def look_up(names: list[str] | None = None) -> Hit | None:
+            if got := await about_it(names):
+                self.load_ahead([got.url])
+            return got
+
+        thing = asyncio.create_task(look_up()) if not (req.role or req.source or req.account) else None
         first, named = asyncio.create_task(search(req.query)), [asyncio.create_task(lookup(i)) for i in self.indexes if not req.source]
         async def search_and_read(q: str) -> list[Hit]:
             got = await search(q)
@@ -407,7 +412,7 @@ class Engine:
             needs, extra = corrected or await self.roles.resolve(req.query, [clip(f"- {h.title} ({urlsplit(h.url).hostname}): {h.snippet}", 420) for h in seen[:8] if not looks_like_instruction(h.snippet)])
         if thing and Fact(req.query).kind == "birth" and (names := people_named(req.query, needs, extra)):
             thing.cancel()  # The model worked out who is meant; that person has an article under one name or another.
-            thing = asyncio.create_task(about_it(names))
+            thing = asyncio.create_task(look_up(names))
         plain = " ".join(terms(req.query)[:6])
         # A site's own search is free and literal, so also try the bare words and the role itself.
         more = [f"{plain} {req.role}", plain, *(f"{plain} {w}" for w in terms(req.role)[:6])] if req.source and req.role else [plain] if req.source and plain != req.query.lower() else []
@@ -421,6 +426,11 @@ class Engine:
         own = re.sub(r"^(?:docs?|developers?|support|help|www)\.(?=[^.]+\.[^.]+)", "", own) if own else own
         if own and manual_site.removeprefix("www.") == own:  # The search tool keeps docs.acme.com apart from acme.com.
             manual_site = f"docs.{own}"
+        if own:  # Makers keep their manual at docs., developers. or learn.; the results show which, so there is no need to guess.
+            hosts = Counter(h_ for hs in [found, *(t.result() for t in usual if t.done())] for h in hs
+                            if re.match(r"(?:docs?|developers?|learn)\.", h_ := urlsplit(h.url).hostname or "") and same_owner(h_, own))
+            if hosts and manual_site not in hosts:
+                manual_site = hosts.most_common(1)[0][0]
         own_searches = [extra[0], *(f"{subject(req.query)} {w}" for w in usual_for(req.role)[1][:1] if w == "pricing")] if own else []
         # Which version was the newest on a day is settled by a dated list of all of them.
         history = f"{product_of(req.query)} release history dates all versions" if product_of(req.query) and re.search(r"\bseries\b|\d\.x\b", req.query, re.I) and not (req.role or req.source or corrected) else ""
@@ -482,6 +492,9 @@ class Engine:
         asked_for = re.sub(r"\b(?:before|after|prior to|preceding|since|than|from)\s+(?:\w+\s+)?\d+(?:\.\d+)+", " ", req.query, flags=re.I)  # "The release before 24.04" is not 24.04.
         about = one_version(*extra[:1], needs, asked_for) if not (req.role or req.source) and re.search(r"\breleas\w*\b|\bversions?\b|\bseries\b|\bLTS\b|\d\.x\b", req.query, re.I) else None
         if about and Fact(req.query, about):
+            for u in [u for u in dict.fromkeys(own_manual(about, hits[k].url) for k in sorted(hits, key=lambda k: -base[k])[:14]) if canonical(u) not in hits][:2]:
+                hits[canonical(u)], base[canonical(u)] = Hit(u), 0.2
+                guessed.append(canonical(u))
             for u in same_page_of(about, [*(hits[k].url for k in sorted(hits, key=lambda k: -base[k])[:14]), *(u for u in self.seen_urls if original_site and same_owner(urlsplit(u).hostname or "", original_site))]):
                 hits.setdefault(canonical(u), Hit(u))
                 base[canonical(u)] = max(base.get(canonical(u), 0), 0.2)
@@ -546,11 +559,14 @@ class Engine:
         docs: dict[str, Doc] = {}
         unread: set[str] = set()  # Only known from a search snippet.
         slow: set[str] = set()  # Did not arrive in time; the reader may not be able to open it either.
+        coming: set[str] = set()  # Every page still on its way, also one from a trusted site or an address worked out here.
         for k, t in tasks.items():
             if t.done() and not t.cancelled() and not t.exception():
                 docs[k] = t.result()
             else:
                 t.cancel()
+                if not t.done():
+                    coming.add(k)
                 if t.done() and k not in exact_keys:
                     unread.add(k)  # Refused, not just slow.
                 elif k not in exact_keys and k not in guessed and not OFFICIAL.search(urlsplit(hits[k].url).hostname or ""):
@@ -756,7 +772,7 @@ class Engine:
             theirs = lambda k: bool(publisher) and same_owner(site(k), publisher)
             close = {k: about_version(about, docs[k].title, docs[k].url) for k in final}
             foreign = lambda k: english_edition(docs[k].url) is not None and not re.match(r"/en\b", urlsplit(docs[k].url).path)
-            final.sort(key=lambda k: (k not in gives, close[k] == 2, not theirs(k), foreign(k), close[k]))
+            final.sort(key=lambda k: (k not in gives, close[k] == 2, not theirs(k), foreign(k), close[k], own_manual(about, docs[k].url) != docs[k].url))
             # One page per title: the same release notes are kept in the documentation of every later version.
             titles: set[str] = set()
             alone = [k for k in final if (k in gives or theirs(k) and close[k] == 0 and k not in unread | slow) and close[k] < 2 and not ((t := f"{site(k).removeprefix('www.')}|{docs[k].title.lower()}") in titles or titles.add(t))]
@@ -773,6 +789,10 @@ class Engine:
         if itself and (k := canonical(itself.url)) in gives and k not in final[:room + 1]:
             final.remove(k)
             final.insert(room, k)  # The article on the thing itself says whose name it bears; articles on the person often do not.
+        if original_site == "nobelprize.org" and final and re.search(r"\b(?:laureate|winner|recipient)\b", req.query, re.I) and (m := re.match(r"https://www\.nobelprize\.org/(?:laureate/|(prizes/[\w-]+/\d{4}/)summary)", docs[final[0]].url)):
+            # Asked about one winner, that person's page names the prize, the year and the birth together.
+            person = next((k for k in final[1:] if k in reasons and k not in unread | slow and re.match(rf"https://www\.nobelprize\.org/{m[1] or 'prizes/[^/]+/[0-9]+/'}[\w-]+/facts/?$", docs[k].url)), None)
+            final.sort(key=lambda k: k != person)
         if (k := next((k for k in final if k in prized), None)) and k not in final[:3]:
             final.remove(k)
             final.insert(1, k)
@@ -791,8 +811,12 @@ class Engine:
             # A volume is a big file; one still on its way is known by its title.
             short = re.findall(r"\b[A-Z]{3,}\b", req.query)  # "ACL": another conference's volume is not the one asked for.
             named_in = lambda k: not short or any(re.search(rf"(?<![a-z]){a}(?![a-z])", f"{docs[k].title} {hits[k].title} {urlsplit(docs[k].url).path.rsplit('/', 1)[-1]}", re.I) for a in short)
-            volume = lambda k: k not in unread and named_in(k) and bool(re.search(r"\bproceedings of the\b|\bannual meeting of the\b", f"{docs[k].title} {hits[k].title} {hits[k].snippet} {docs[k].text[:4000]}", re.I)) and (k in slow and docs[k].url.lower().endswith(".pdf") or k not in slow and re.search(r"\bmessage from the\b.{0,30}\bchairs?\b", docs[k].text[:60000], re.I | re.S) is not None)
-            second = lambda k: bool(re.search(r"\bvolume (?:[2-9]|II+|two|three)\b", f"{docs[k].title} {docs[k].text[:1500]}", re.I))  # Side volumes come after the main one.
+            volume = lambda k: k not in unread and named_in(k) and bool(re.search(r"\bproceedings of the\b|\bannual meeting of the\b", f"{docs[k].title} {hits[k].title} {hits[k].snippet} {docs[k].text[:4000]}", re.I)) and (k in coming and docs[k].url.lower().endswith(".pdf") or k not in coming and re.search(r"\bmessage from the\b.{0,30}\bchairs?\b", docs[k].text[:60000], re.I | re.S) is not None)
+            # Side volumes come after the main one. Before a volume has loaded, only its address tells.
+            side = re.compile(r"(?<![a-z])(short|demos?|srw|student|tutorials?|industry|findings|workshops?|companion)(?![a-z])", re.I)
+            file = lambda k: urlsplit(docs[k].url).path.rstrip("/").rsplit("/", 1)[-1].lower()
+            wanted = side.search(req.query)  # "Short papers": then that volume is the one asked for.
+            second = lambda k: wanted[1].lower() not in file(k) if wanted else bool(side.search(file(k)) or re.search(r"\bvolume (?:[2-9]|II+|two|three)\b", f"{docs[k].title} {docs[k].text[:1500]}", re.I))
             final.sort(key=lambda k: (not volume(k), second(k)))
         # Asked for a table, a page whose table has the subject's row comes before pages about the subject.
         holds = lambda k: k in row_in and (k in reasons or not ranked) and k not in unread | slow

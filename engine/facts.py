@@ -213,6 +213,13 @@ def pages_for_version(query: str, urls: list[str], limit: int = 2) -> list[str]:
     return [u for u in dict.fromkeys(out) if u not in urls][:limit]
 
 
+def own_manual(version: str, url: str) -> str:
+    """The notes on a version are kept in every later manual too; its own manual is the one to cite: /en/6.0/releases/4.2/ -> /en/4.2/releases/4.2/."""
+    base = re.sub(r"\.0$", "", version)
+    m = re.search(rf"(?<=/)(?:\d+\.\d+(?:\.\d+)?|dev|main|master|latest|stable)(?=/(?:[^/?#]+/)*v?{re.escape(base)}(?:\.[a-z]+)?/?$)", url)
+    return url[:m.start()] + base + url[m.end():] if m else url
+
+
 def same_page_of(version: str, urls: list[str], limit: int = 4) -> list[str]:
     """The address of this version's own page, from the address of another version's: /blog/go1.23 -> /blog/go1.24, /3_49_0.html -> /3_50_0.html."""
     part = version.split(".")
