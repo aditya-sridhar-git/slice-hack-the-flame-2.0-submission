@@ -1,5 +1,7 @@
 # Hack the Flame 2.0
 
+**Working on the search engine? Start with [HANDOFF.md](HANDOFF.md).** The rest of this page is about the frontend.
+
 Neubrutalist frontend in React, TypeScript and Vite. It runs on sample data until a backend is connected.
 
 ```sh

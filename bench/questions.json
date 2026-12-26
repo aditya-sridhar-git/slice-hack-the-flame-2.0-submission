@@ -1,0 +1,392 @@
+[
+ {
+  "query": "most recent ACL main conference proceedings front matter: papers accepted at the main conference",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "ACL main conference proceedings front matter of the edition before the most recent: papers accepted at the main conference",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "AWS Lambda launch review",
+  "role": "finance",
+  "freshness": null
+ },
+ {
+  "query": "AWS Lambda launch review",
+  "role": "engineering",
+  "freshness": null
+ },
+ {
+  "query": "Gideon v. Wainwright 372 U.S. 335 (1963) majority opinion indigent defendant fair trial counsel supplied",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "AWS Lambda launch review",
+  "role": "security",
+  "freshness": null
+ },
+ {
+  "query": "Louvre glass entrance pyramid architect design",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "biography birth year of the architect who designed the Louvre Pyramid",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Musée d'Orsay officially opened as museum year history",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Costco Wholesale Corporation FY2021 Form 10-K Consolidated Balance Sheets total assets August 29 2021",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "The Boeing Company FY2018 Form 10-K Consolidated Statements of Financial Position property plant and equipment net December 31 2018",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Miranda v. Arizona 384 U.S. 436 (1966) majority opinion warning of right to remain silent explanation of use in court",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "2004 Athens Summer Olympics overall medal table Japan Spain silver bronze medals",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Starbucks Corporation FY2023 Form 10-K Consolidated Balance Sheets Inventories Total current assets October 1, 2023 October 2, 2022",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "IBM 2023 annual report Consolidated Balance Sheet asset Deferred taxes December 31 2023",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "RFC 9111 calculating heuristic freshness fraction since Last-Modified and exception",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "2000 Sydney Summer Olympics overall medal table Ukraine total medals country row",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "RFC 9110 HTTP semantics proxy transformed success cache validation section",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "West Virginia State Board of Education v. Barnette 319 U.S. 624 (1943) majority opinion majority opinion rule officials political orthodoxy",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "PostgreSQL 18 numeric types table storage size range real double precision",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Phillips v. AWH Corp., 415 F.3d 1303 (Fed. Cir. 2005) person of ordinary skill reads claim term in context of entire patent specification",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "2022 FIFA World Cup final standings all rounds Morocco GA goals against",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "longest river located entirely within British Columbia namesake",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "explorer who gave his name to the longest river entirely within British Columbia birth date",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Harvard University year founded history",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "accepted Python removing dead batteries standard library modules deprecation table asynchat audioop",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Cloudflare Workers paid plan",
+  "role": "engineering",
+  "freshness": null
+ },
+ {
+  "query": "Cloudflare Workers paid plan",
+  "role": "security",
+  "freshness": null
+ },
+ {
+  "query": "Cloudflare Workers paid plan",
+  "role": "finance",
+  "freshness": null
+ },
+ {
+  "query": "IANA character sets registry UTF-16BE UTF-16LE UTF-32BE UTF-32LE MIBenum",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Django latest LTS series as of December 31, 2025 official release notes original release date",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "2016 Canadian census population by province and territory Saskatchewan absolute population change",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Django previous to latest LTS series as of December 31, 2025 official release notes original release date",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "IANA HTTP status code registry Misdirected Request Unprocessable Content Too Early reference",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Best Buy FY2019 Form 10-K Consolidated Balance Sheets merchandise inventories total current assets February 2 2019 February 3 2018",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "1992 Barcelona Summer Olympics overall medal table France bronze medals country row",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "newest SQLite 3.x minor series initial release as of June 1 2025 official SQLite release log",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "previous to newest SQLite 3.x minor series initial release as of June 1 2025 official SQLite release log",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "2010 United States census state rankings Michigan population 2010 compared to preceding census",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Microsoft FY2023 annual report Balance Sheets Cash and cash equivalents Short-term investments 2023 2022",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Spitzer Space Telescope NASA launch year mission history",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "birth year of the astrophysicist Chandra X-ray Observatory is named for biography",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Rafiyev v. Mukasey, 536 F.3d 853 (8th Cir. 2008) Fifth Amendment right to effective assistance of counsel in removal proceedings",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Chandra X-ray Observatory NASA namesake origin of name",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "newest Ruby 3.x initial stable series release as of January 31 2025 ruby-lang.org announcement",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Brooklyn Bridge original designer father of chief engineer",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "previous to newest Ruby 3.x initial stable series release as of January 31 2025 ruby-lang.org announcement",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "biography birth year of the original Brooklyn Bridge designer",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Python built-in collection generics enhancement proposal runtime version future annotations",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "2018 FIFA World Cup final standings all rounds Croatia GF goals for",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Nobel chemistry isolation of radium woman laureate prize year",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Golden Gate Bridge opening year bridge history",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Nobel chemistry synthesis of new radioactive elements woman daughter previous laureate prize",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Nobel transistor effect physics London born laureate birth and award year",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Nobel transistor effect physics Amoy born co-laureate birth",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Nobel chemistry synthesis of new radioactive elements male co-laureate birth",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Nobel transistor co-laureate later physics prize BCS superconductivity year",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Apple Inc. FY2023 Form 10-K Consolidated Balance Sheets Property, plant and equipment, net as of September 30, 2023",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Google Cloud Run production review",
+  "role": "finance",
+  "freshness": null
+ },
+ {
+  "query": "Microsoft FY2023 annual report Balance Sheets Goodwill June 30 2023 millions",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Google Cloud Run production review",
+  "role": "engineering",
+  "freshness": null
+ },
+ {
+  "query": "Google Cloud Run production review",
+  "role": "security",
+  "freshness": null
+ },
+ {
+  "query": "first Nobel Peace Prize Geneva born Red Cross founder birth award year",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "International Committee of the Red Cross first Nobel Peace Prize before joint award",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Brown v. Board of Education, 347 U.S. 483 (1954) majority opinion racially segregated public school facilities holding",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "first Nobel Peace Prize Paris born co-recipient Paris birth arbitration",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "accepted Python type parameter syntax generic alias statement runtime class evaluated value",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "RFC 9113 SETTINGS_MAX_FRAME_SIZE definition advertised values connection error",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Intel Corporation FY2022 Form 10-K Consolidated Balance Sheets Total current assets as of December 31, 2022",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "newest Go first stable feature series release as of March 1 2025 official Go blog",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Nobel penicillin discovery Scottish born laureate Lochfield date birth",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Nobel penicillin medicine Berlin born co-laureate date of birth",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "previous to newest Go first stable feature series release as of March 1 2025 official Go blog",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Nobel penicillin medicine Adelaide born co-laureate date of birth",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "biography birth year of the engineer the Eiffel Tower is named for",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Eiffel Tower Paris namesake engineer history",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "Statue of Liberty dedication year National Park Service history",
+  "role": null,
+  "freshness": null
+ },
+ {
+  "query": "IBM 2023 annual report Consolidated Balance Sheet Inventory Total current assets December 31 2023 2022",
+  "role": null,
+  "freshness": null
+ }
+]
