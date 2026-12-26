@@ -17,7 +17,7 @@ from .clean import Block, Cleaned, clean_html, is_live_instruction, looks_like_i
 from .contracts import Account, EngineError, FindRequest, InspectRequest, OpenRequest, add_warning, clip
 from .fetch import Fetched, Fetcher
 from .llm import Gemini, LLMUnavailable
-from .rank import keyword_rank, merge, named_tables, rows_asked, subject_table, subject_tables, terms, vector_rank
+from .rank import keyword_rank, merge, named_tables, rows_asked, states_date_of, subject_table, subject_tables, terms, vector_rank, versions
 from .roles import Roles, subject, usual_for
 from .caselaw import CaseLaw
 from .court import court_opinion
@@ -33,6 +33,9 @@ BACK_MATTER = re.compile(r"(?:^|> )(?:references|notes|footnotes|external links|
 DATED = re.compile(r"\b(?:releas\w*|dates?|when|announc\w*|published|launch\w*|first|initial)\b", re.I)
 ANY_DATE = re.compile(r"\b(?:19|20)\d\d-\d\d-\d\d\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? (?:\d{1,2}(?:st|nd|rd|th)?,? )?(?:19|20)\d\d\b", re.I)
 DOCUMENT = re.compile(r"\b(?:10-[KQ]|20-F|8-K|v\.|versus|RFC|PEP|proceedings|release notes?|changelog|API|docs?|documentation)\b", re.I)  # Questions about one kind of document, not general knowledge.
+PUBLISHED = re.compile(r"\b(?:official|releas\w*|versions?|editions?|proceedings|notes|announce\w*|documents?|reports?|standards?|laws?|codes?|rules?|guid\w+|specifications?|changelog|filings?|minutes|papers?|polic\w+|manual)\b", re.I)
+TICKET = re.compile(r"/(?:issues?|pull|commit|cl|bugs?|tickets?)/")  # Work in progress, even on the publisher's own site.
+BY_PEOPLE = re.compile(r"\b(?:reddit|forums?|threads?|discussions?|opinions?|reviews?|experiences?|recommend\w*|people|users?)\b", re.I)
 CHOICES = 18  # Passages Gemini chooses from when a page is inspected.
 BUNDLE_MAX, BUNDLE_WITH_TABLES = 700, 900  # tokens
 FIND_SECONDS = 16.5
@@ -177,6 +180,7 @@ class Engine:
         self.reading: OrderedDict[str, tuple[float, asyncio.Task]] = OrderedDict()  # Pages on their way, shared by every call that wants them.
         self.vectors: OrderedDict[str, list[float]] = OrderedDict()
         self.site_hosts: set[str] = set()  # Hosts given to us by a request; never sent to outside services.
+        self.version: OrderedDict[str, str] = OrderedDict()  # query -> the one version it turned out to be about
         self.hints: OrderedDict[str, tuple[int, str]] = OrderedDict()  # url + query -> (place, what the role needs)
         self.seen_urls: OrderedDict[str, set[str]] = OrderedDict()  # Open-web results -> words of the question that found them.
         self.trace: list[dict] = []
@@ -207,8 +211,10 @@ class Engine:
             task = asyncio.create_task(run())
             task.add_done_callback(lambda t: t.cancelled() or t.exception())  # Nobody may be waiting for a failure any more.
             self.reading[key] = (time.monotonic(), task)
-            while len(self.reading) > 200:
-                self.reading.popitem(last=False)[1][1].cancel()
+            self.reading.move_to_end(key)
+            # Forget finished pages only: cancelling one on its way would fail the call that is waiting for it.
+            for old in [k for k, (_, t) in self.reading.items() if t.done()][:max(0, len(self.reading) - 200)]:
+                del self.reading[old]
         done, _ = await asyncio.wait({task}, timeout=seconds)
         if not done:
             raise EngineError("internal", "The page took too long to load.")
@@ -356,7 +362,7 @@ class Engine:
         found = await first
         # A product's own site states its facts first-hand, so look there for what this role needs.
         own = own_site(req.query, found) if req.role and extra and not req.source else None
-        original_site = self.roles.sites.get(req.query, "") if extra and not req.role and not req.source else ""
+        original_site = self.roles.sites.get(req.query, "") if extra and not req.role and not req.source and PUBLISHED.search(req.query) else ""
         general = not (req.role or req.source or req.account or original_site or any(h for t in named if t.done() for h in t.result()) or DOCUMENT.search(req.query))
         own_searches = [extra[0], *(f"{subject(req.query)} {w}" for w in usual_for(req.role)[1][:1])] if own else []
         # One slow search must not use up the time needed to read the pages.
@@ -525,7 +531,7 @@ class Engine:
         total = {k: (scores[best[k][0]] if k in best else 0) + 0.4 * base[k] + 0.15 * trust[k][0] for k in order}
         order.sort(key=lambda k: -total[k])
 
-        cards, words = [], set(terms(want))
+        cards, words, shown = [], set(terms(want)), {}
         for n, k in enumerate(order[:20 if req.source else 12]):
             mine = best.get(k, [])
             if k in row_in:  # Show the row asked about.
@@ -535,17 +541,34 @@ class Engine:
             for part in [p for p in re.split(r"[?;]", needs) if len(terms(p)) > 1][:3] if req.role else []:
                 if len(mine) > 3 and (hit := keyword_rank(part, [pool[i].content for i in mine], [pool[i].title for i in mine])):
                     mine = [mine[0], *dict.fromkeys([mine[hit[0]]] if hit[0] else []), *(i for n, i in enumerate(mine) if n and n != hit[0])]
-            tops = [pool[i].content for i in mine[:4 if req.role else 3]]
+            shown[n] = mine[:4 if req.role else 3]
+            tops = [pool[i].content for i in shown[n]]
             cards.append({"id": n, "title": docs[k].title or hits[k].title, "url": docs[k].url, "date": dates[k],
                           "signals": "; ".join((["the exact document the query names, from the official register"] if k in exact_keys else []) + trust[k][1] + (["unofficial copy"] if original[k] else []) + (["needs a login"] if docs[k].walled else []) + (["the official site that publishes the original"] if original_site and (urlsplit(docs[k].url).hostname or "").removeprefix("www.").endswith(original_site.removeprefix("www.")) else []) + (["the subject's own website"] if own and (urlsplit(docs[k].url).hostname or "").endswith(own) else [])),
-                          "passages": "\n---\n".join(excerpt(t, words, 1300 if i == 0 else 700) for i, t in enumerate(tops)) or clip(hits[k].snippet, 400)})
+                          "passages": "\n---\n".join(f"P{i + 1}: " + excerpt(t, words, 1300 if i == 0 else 700) for i, t in enumerate(tops)) or clip(hits[k].snippet, 400)})
         ranked = await self.roles.order(req.query, req.role, needs, cards, max(0.5, min(8, left() - 0.5)))
         marks.append(("ordered", left()))
         log.info("find timing %s ranked=%d", " ".join(f"{b[0]}={a[1] - b[1]:.1f}s" for a, b in zip(marks, marks[1:])), len(ranked))
         reasons = {order[i]: why for i, why in ranked}
         final = [order[i] for i, _ in ranked] + [k for k in order if k not in reasons]
+        # What visitors wrote comes after pages somebody stands behind, unless visitors' views are wanted.
+        posts = lambda k: not req.source and not BY_PEOPLE.search(req.query) and sum(s.tokens for s in docs[k].slices if s.user) > 0.5 * sum(s.tokens for s in docs[k].slices)
         # An agent will read the first result, so it must be a page we could open; previews of a site come after the real one.
-        final.sort(key=lambda k: 1.5 * (k in unread) + (k in slow) + 2 * bool(PREVIEW.search(site(k) + ".")) + 4 * (k not in reasons))
+        final.sort(key=lambda k: 1.5 * (k in unread) + (k in slow) + 2 * posts(k) + 2 * bool(PREVIEW.search(site(k) + ".")) + 4 * (k not in reasons))
+        published = lambda k: bool(original_site) and not TICKET.search(docs[k].url) and any(same_owner(h, original_site) for h in (site(k), urlsplit(hits[k].url).hostname or ""))
+        # Asked for the official word, trackers and news about it come after the site that published it.
+        if original_site and re.search(r"\b(?:official|proceedings|announcement|release notes|front matter)\b", req.query, re.I):
+            final.sort(key=lambda k: not (k in reasons and k not in unread | slow and published(k)))
+        # Asked when a version came out, a page that gives the day comes before one that only describes the version.
+        # The publisher's announcement counts even if Gemini did not list it.
+        announces = lambda k: published(k) and bool(re.search(r"releas", docs[k].title, re.I))
+        about = next((v[0] for text in (*extra[:1], needs, req.query) if len(v := versions(text)) == 1), None) if not req.source else None
+        if about and DATED.search(req.query):
+            self.version[req.query] = about
+            while len(self.version) > 2000:
+                self.version.popitem(last=False)
+            gives = {k for k in final if (k in reasons or announces(k)) and k not in unread | slow and states_date_of(about, docs[k].text)}
+            final.sort(key=lambda k: (k not in gives, not published(k)))
         # Asked for a table, a page whose table has the subject's row comes before pages about the subject.
         holds = lambda k: k in row_in and (k in reasons or not ranked) and k not in unread | slow
         # Among those the publisher comes first, then the encyclopedia, then sites that copy either.
@@ -569,6 +592,11 @@ class Engine:
         most = RESULTS_MAX if len(ranked) >= 2 else 10
         if not (req.role or req.source) and final[0] not in unread | slow and (holds(final[0]) or final[0] in exact_keys and self._has_rows(req.query, docs[final[0]])):
             most = 1  # The table asked for, with the rows asked for, in the right document: other pages would only add text to read.
+        # The same when an authority's page, listed first, was seen to state the answer: the publisher or the subject's own site where there is one, never a forum post.
+        top, (card, numbers) = final[0], self.roles.passages.get((req.query, req.role or ""), (None, []))
+        if not req.source and not req.account and ranked and numbers and card in shown and order[card] == top and top not in unread | slow and not docs[top].walled \
+                and not (original_site and not published(top)) and not (own and not same_owner(site(top), own)) and not posts(top):
+            most = 1
         results = []
         for k in final[:most]:
             why = reasons.get(k) or self._why(req.query, docs[k], [pool[i] for i in best.get(k, [])[:1]], hits[k])
@@ -624,6 +652,11 @@ class Engine:
             # "When was it released" is usually answered in the first lines of an announcement.
             if picked and not sure and DATED.search(req.query) and 0 not in picked[:3] and slices[0].tokens <= 330 and ANY_DATE.search(slices[0].content):
                 picked = [picked[0], 0, *picked[1:]]
+            if not sure and (version := self.version.get(req.query)):
+                day = [i for i, s in enumerate(slices) if states_date_of(version, s.content)]
+                if day and not set(day) & set((picked or order)[:1]):
+                    first_ = min(day, key=lambda i: (order.index(i), i))
+                    picked = [first_, *[i for i in picked if i != first_]]
             order = picked + [i for i in order if i not in set(picked)]
             # A section headed with the very thing asked about belongs in the answer, beside sections on its siblings.
             asked = set(terms(req.query))

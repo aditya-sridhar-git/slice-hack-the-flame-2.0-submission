@@ -66,7 +66,8 @@ class Filings:
         readings = [re.findall(r"[a-z0-9]+", t) for t in (plain.replace("'", ""), re.sub(r"'s?\b", "", plain))]
         spans = lambda ws: ws and any(asked[i:i + len(ws)] == ws for asked in readings for i in range(len(asked)))
         # The list is ordered by company size, so the first of the longest names is the likeliest one.
-        match = max((c for c in self.companies if spans(c[0])), key=lambda c: len(c[0]), default=None)
+        asked_words = {w for r in readings for w in r}
+        match = max((c for c in self.companies if c[0] and c[0][0] in asked_words and spans(c[0])), key=lambda c: len(c[0]), default=None)
         if not match or not form and len(match[0]) == 1 and not re.search(rf"\b{match[0][0].capitalize()}", query):  # A word such as "target" is not a company here.
             match = None
         named = next((t for t in re.findall(r"\b[A-Z]{3,5}\b", query) if t in self.tickers and t not in {"FORM", "USD", "SEC", "GAAP", "INC", "ALL", "NET", "CASH"}), None)

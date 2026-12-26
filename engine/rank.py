@@ -248,3 +248,17 @@ def merge(*rankings: list[int], k: int = 20) -> dict[int, float]:
         for place, i in enumerate(ranking):
             scores[i] = scores.get(i, 0) + 1 / (k + place)
     return scores
+
+
+_DAY = rf"(?:\b(?:19|20)\d\d-\d\d-\d\d\b|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH},?\s+(?:19|20)\d\d\b|\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+(?:19|20)\d\d\b)"
+
+
+def versions(text: str) -> list[str]:
+    return list(dict.fromkeys(re.findall(r"(?<![\d.])\d+\.\d+(?:\.\d+)?(?![\d.]*\d)", text)))
+
+
+def states_date_of(version: str, text: str) -> bool:
+    """Whether a text gives the day a version came out: "Go 1.23 is released, 13 August 2024", "3.49.0 | 2025-02-06"."""
+    v = rf"(?<![\d.]){re.escape(version)}{'' if version.count('.') > 1 else '(?:[.]0)?'}(?![.]?\d)"
+    gap = r"(?:(?!\d+[.]\d+)[^\n])"  # A date behind another number belongs to that one: "1.24 | latest 1.24.11 | 2026-02-03".
+    return bool(re.search(rf"(?:{v}{gap}{{0,60}}(?:\n{gap}{{0,60}}){{0,4}}?{_DAY}|{_DAY}[ \t|:\u2013\u2014-]{{1,8}}(?:[A-Za-z]+[ \t]?){{0,2}}{v})", text, re.I))
