@@ -113,6 +113,9 @@ def tidy(url: str) -> str:
 
 def original_address(url: str) -> str:
     """The live article behind a mirror or an alternative address of the encyclopedia, so one page is not listed three times."""
+    # The raw text copy a manual keeps beside each page: the page itself is the one to cite.
+    url = re.sub(r"/index\.md$", "/", url)
+    url = re.sub(r"^(https://docs\.aws\.amazon\.com/.+)\.md$", r"\1.html", re.sub(r"^(https://(?:docs\.)?cloud\.google\.com/.+)\.md\.txt$", r"\1", url))
     p = urlsplit(url)
     if "@" in p.netloc:  # Somebody's name and password in a link are not ours to use or pass on.
         p = p._replace(netloc=p.netloc.rpartition("@")[2])
@@ -130,7 +133,7 @@ def original_address(url: str) -> str:
     return f"https://{lang[1]}.wikipedia.org/wiki/{quote(unquote(name).replace(' ', '_'), safe=chr(39) + '/:(),_-.!*')}" if name else url
 
 
-_LANGUAGE = re.compile(r"/(?:ar|bg|cs|da|de|el|es|fa|fi|fr|he|hi|hu|id|it|ja|ko|nl|no|pl|pt|ro|ru|sv|th|tr|uk|vi|zh)(?:[-_][a-z]{2,4})?(?=/)", re.I)
+_LANGUAGE = re.compile(r"/(?:ar|bg|cs|da|de|el|es|et|fa|fi|fr|he|hi|hr|hu|id|it|ja|ko|nl|no|pl|pt|ro|ru|sk|sl|sr|sv|th|tr|uk|vi|zh)(?:[-_][a-z]{2,4}){0,2}(?=/)", re.I)
 
 
 def event_article(query: str) -> str | None:
@@ -147,7 +150,7 @@ def english_edition(url: str) -> str | None:
     """The English address of a page that is served per language: docs.example.org/fr/setup -> docs.example.org/en/setup."""
     p = urlsplit(url)
     m = _LANGUAGE.match(p.path)
-    return urlunsplit((p.scheme, p.netloc, "/en" + p.path[m.end():], p.query, "")) if m else None
+    return urlunsplit((p.scheme, p.netloc, ("/en-us" if p.netloc.endswith("microsoft.com") else "/en") + p.path[m.end():], p.query, "")) if m else None
 
 
 def same_owner(a: str, b: str) -> bool:

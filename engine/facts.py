@@ -75,6 +75,19 @@ class Fact:
         return min(found, key=lambda i: (slices[i].kind == "table" and self.kind == "release", place.get(i, len(order)), i))
 
 
+def birthplace(query: str) -> str:
+    """The town in "the London born laureate": London."""
+    m = re.search(r"\b([A-Z][\w'\u00c0-\u024f]+(?: [A-Z][\w'\u00c0-\u024f]+)?)[- ]born\b", query)
+    # "The Scottish born laureate" gives a nation and not a town.
+    return m[1].split()[-1] if m and not re.search(r"(?:ish|ese|ian|ean|ican|man|nch|tch|wiss|reek)$", m[1]) else ""
+
+
+def born_in(place: str, text: str) -> bool:
+    """Whether a biography's first birth statement names the place."""
+    m = re.search(r"\bborn\b[\s:|*]*(.{0,170})", text, re.I | re.S)
+    return bool(m and re.search(rf"\b{re.escape(place)}\b", m[1], re.I))
+
+
 def one_version(*texts: str) -> str | None:
     """The version a question turned out to be about, if a text names exactly one."""
     return next((v[0] for t in texts if len(v := versions(t)) == 1), None)
@@ -145,8 +158,16 @@ def series_asked(query: str, texts: list[str], today: str | None = None) -> str 
             if (len(part) == 2 or part[2] == 0) and (not major or part[0] == int(major[1])) and (day := min(filter(None, map(_day, days)), default=None)):  # Beside the release, a row may give the end of support, which is later.
                 first.setdefault((part[0], part[1]), day)
         out = sorted(v for v, day in first.items() if day <= limit)
+        days = sorted(date.fromisoformat(first[v]) for v in out)
+        gaps = sorted((b - a).days for a, b in zip(days, days[1:]))
+        if gaps and (date.fromisoformat(limit) - days[-1]).days > 2.5 * gaps[len(gaps) // 2] + 120:
+            continue  # Nothing new for far longer than usual: the list was written long before the day that counts.
         if len(out) >= 2 and out[-1][0] == out[-2][0] and out[-1][1] == out[-2][1] + 1:
             votes[(out[-2], out[-1])] += 1
+    # A list that stops earlier was simply written earlier, so it cannot outvote one that several sources agree goes further.
+    known = max((v[1] for v, n in votes.items() if n >= 2), default=None)
+    if known:
+        votes = Counter({v: n for v, n in votes.items() if v[1] >= known})
     top = votes.most_common(2)
     if not top or len(top) == 2 and top[0][1] == top[1][1]:  # Lists that contradict each other settle nothing.
         return None

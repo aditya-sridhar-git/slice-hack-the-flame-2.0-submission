@@ -348,6 +348,9 @@ def main_content(tree: LexborHTMLParser) -> LexborNode | None:
     if body is None:
         return None
     size = lambda n: len(squash(n.text(deep=True, separator=" ")))
+    for n in body.css("[role=listbox]"):  # A drop-down, such as a list of forty regions, is a control and not text.
+        if len(n.css("[role=option]")) >= 8:
+            n.decompose(recursive=True)
     for n in body.css("nav, [role=navigation], [role=banner], [role=contentinfo]"):
         if size(n) < 0.5 * size(body):
             n.decompose(recursive=True)

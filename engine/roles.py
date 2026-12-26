@@ -36,7 +36,7 @@ COMMON = {
     "legal lawyer counsel complian privacy": ("What terms, duties and rules apply?", ["terms", "compliance"]),
     "sales market": ("What is offered, to whom, and how does it compare?", ["plans", "customers"]),
 }
-_PLAN_WORDS = re.compile(r"\b(?:paid|free|pro|enterprise|plans?|pricing|prices?|costs?|what is|an?|the)\b", re.I)
+_PLAN_WORDS = re.compile(r"\b(?:paid|free|pro|enterprise|plans?|pricing|prices?|costs?|what is|an?|the|(?:launch|production|rollout|roll-out|readiness|go-live|pre-launch|architecture|vendor) (?:review|check|checklist|readiness|assessment|approval)|review)\b", re.I)
 
 
 def subject(query: str) -> str:
@@ -47,9 +47,45 @@ def subject(query: str) -> str:
 def standing_page(role: str | None, query: str, url: str) -> bool:
     """The maker's price list for someone in finance, its limits for an engineer: /run/pricing, /run/quotas."""
     words, wanted = usual_for(role)[1], set(re.findall(r"[a-z0-9]{3,}", query.lower()))
-    kind = r"pricing" if "pricing" in words else r"[\w-]*(?:limits|quotas)" if "limits" in words else None
+    kind = r"pricing" if "pricing" in words else r"(?:service-?|gettingstarted-)?(?:limits|quotas)" if "limits" in words else None
     parts = re.sub(r"^https?://[^/]+/|[?#].*$|/index\.\w+$|/$", "", url.lower()).split("/")
     return bool(kind and re.fullmatch(rf"{kind}(?:\.\w+)?", parts[-1]) and any(p in wanted for p in parts[:-1]))
+
+
+_RATE = re.compile(r"[$\u20ac\u00a3]\s?\d[\d.,]*(?=[^$\u20ac\u00a3\n]{0,40}(?:\bper\b|\bevery\b|\beach\b|/))", re.I)
+_MONEY = re.compile(r"[$\u20ac\u00a3]\s?\d[\d.,]*")
+_HOW_TO = re.compile(r"\b(?:how to|increas\w+|request(?:ing)? (?:an?|higher|more)|view(?:ing)?|check(?:ing)?)\b", re.I)
+
+
+def figures(role: str | None, title: str, text: str, kind: str) -> int:
+    """How many of the figures this role always needs a passage states: prices for finance, limits for an engineer."""
+    words, body = usual_for(role)[1], text.removeprefix(title)
+    if "pricing" in words:
+        return len(set((_MONEY if kind == "table" else _RATE).findall(body)))
+    if "limits" in words and re.search(r"\b(?:limits?|quotas?|maximum)\b", f"{title} {body[:300]}", re.I) and not _HOW_TO.search(title.split(" > ")[-1]):
+        rows = [l for l in body.split("\n") if (l.startswith("|") or kind != "table") and re.search(r"\d", l)]
+        return len(rows) if kind == "table" else 0
+    return 0
+
+
+def with_figures(role: str | None, slices: list, picked: list[int], order: list[int]) -> list[int]:
+    """The chosen passages, with the ones that state the actual prices or limits first when the choice left them out."""
+    count = {i: figures(role, s.title, s.content, s.kind) for i, s in enumerate(slices) if not s.user}
+    enough = [i for i, n in count.items() if n >= 2]
+    if not enough or sum(count.get(i, 0) >= 2 for i in picked[:3]) >= min(2, len(enough)):
+        return picked
+    example = lambda i: bool(re.search(r"\bexamples?\b", slices[i].title, re.I))
+    place = {i: n for n, i in enumerate(order)}
+    # A price list goes before a worked example; the example is used when the list itself could not be read.
+    enough.sort(key=lambda i: (example(i), slices[i].kind != "table", -min(count[i], 6) // 3, place.get(i, len(order)), i))
+    if example(enough[0]):
+        # The product's own rate comes back in example after example; an add-on's rate is in its own example only.
+        rates = {i: {x.rstrip(".,") for x in _RATE.findall(slices[i].content)} for i in count}
+        shared = lambda i: sum(n - 1 for x in rates[i] if (n := sum(x in r for r in rates.values())) > 1)
+        enough = [max(enough, key=lambda i: (shared(i), -i))]
+    best = [i for i in picked[:3] if count.get(i, 0) >= 2]
+    add = [i for i in enough if i not in best][:2 - len(best)]
+    return [*best, *add, *(i for i in picked if i not in best and i not in add)]
 
 
 def usual_for(role: str | None) -> tuple[str, list[str]]:
