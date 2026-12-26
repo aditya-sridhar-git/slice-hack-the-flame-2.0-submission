@@ -1,6 +1,6 @@
 # Handoff: where we are and how to continue
 
-Written 26 December 2026, about 14:30 IST. Branch: `search-engine`.
+Written 26 December 2026, about 14:30 IST. Branch: `search-engine-20`.
 
 ## The short version
 
@@ -13,7 +13,7 @@ Written 26 December 2026, about 14:30 IST. Branch: `search-engine`.
 ## Rules we agreed
 
 - Practice mode only until we all agree to do the final. It can be done once.
-- Practice runs used: **8**. The benchmark site listed 20 per team, 10 an hour and 3 a minute. We have since heard the limit is 50, but have not confirmed it. Treat runs as scarce.
+- Practice runs used: **8**. The benchmark page now says 50 practice runs and one final, shared by "the same team name and IP address", with 10 submissions an hour and 3 a minute. There are now 20 practice tasks; runs 1 to 8 were scored on fewer.
 - Only use a run after a real fix, with the tests and the local check passing.
 - Never hard-code practice answers, URLs or roles. The final uses hidden tasks.
 - We do not use the Produck plugin.
@@ -27,12 +27,12 @@ Dates: finals open 26 Dec 18:00 IST, deadline 27 Dec 17:00 IST. Our own plan: fe
 Needs Python 3.12+, [uv](https://docs.astral.sh/uv/), Node, and Git Bash on Windows.
 
 ```sh
-git switch search-engine
+git switch search-engine-20
 uv sync
 cp .env.example .env      # then fill in the keys; get them privately, not through git
 ```
 
-Run the tests (149, no network or keys needed):
+Run the tests (154, no network or keys needed):
 
 ```sh
 .venv/Scripts/python -m pytest -q engine/tests
@@ -48,6 +48,7 @@ Commands below use the Windows path `.venv/Scripts/python`. On Mac or Linux it i
 | Try one question | `.venv/Scripts/python bench/dev.py "your question" --role finance` |
 | Official local check (free, unlimited) | `MODE=check PORT=8787 ENGINE_NAME=Slice ENGINE_CMD=".venv/Scripts/python -m engine.api --port 8787" bash bench/run-benchmark.sh` |
 | Blind questions that are not benchmark tasks | `.venv/Scripts/python bench/regression.py` |
+| Blind questions for each kind of blocker | `.venv/Scripts/python bench/blind.py` |
 | Unusual attack, login and outdated wording | `.venv/Scripts/python bench/wording.py` |
 | Send a past run's searches all at once | `.venv/Scripts/python bench/rush.py bench/logs/TRACE.jsonl` |
 | Replay a past run with its real timing | `.venv/Scripts/python bench/replay.py bench/logs/TRACE.jsonl 62` |
@@ -56,7 +57,7 @@ Commands below use the Windows path `.venv/Scripts/python`. On Mac or Linux it i
 
 - Ask Aditya for the exact `NAME` and `EMAIL`, so that runs stay under the same team.
 - Traces are not in git. `rush.py` and `replay.py` need one, so ask for a file or make one with your own run.
-- `replay.py` is new and **has never finished a run yet**: it was stopped partway.
+- `replay.py` works, on Windows too. The benchmark's own test sites from run 8 still answered on 26 December.
 - Do not put a time limit on a practice run. One was killed partway that way and had to be resumed.
 - The local tools use the same Gemini quota as real runs. Wait a few minutes between a heavy local test and a practice run.
 
@@ -105,18 +106,17 @@ After run 7 we were first on the practice board.
 
 ## Do this next
 
-1. **Find out why Boeing timed out, using the run 8 trace.** The shared pool is now an unlikely cause:
-   - The real Boeing 10-K (3.3 MB) takes 0.9 s to read. An ACL paper takes about 0.15 s.
-   - A live burst of 12 searches did not reproduce the slowdown: searches took 5 to 11 s, the Boeing `inspect` 0.8 s, and the median wait for a worker was 0.0 s.
-   - In a simulated burst of 12 searches, small pages did wait up to 3.4 s. An even split into three pools fixed that but slowed big filings from 4.3 s to 7.3 s.
-   - `inspect` allows 11 s to download plus 2 to 3 s for a rescue, which matches the 13 s timeout. So a slow **download** is the better guess, still not proven. In the trace, "The page took too long to load." means the download; "This took too long." means something later.
+1. **Done: Boeing's timeout.** It was the download, not the worker queue: the run 8 trace says "The page took too long to load.", which only the download limit produces. `find` gave up on the filing and threw the download away, then `inspect` started from zero. Now all calls share one download per page, and it carries on when a call gives up (`_read` in `service.py`).
+   - Replayed on Aaryan's computer, `find` took 3.2 s (median) instead of about 13 s, and the Boeing `inspect` 1.0 s. Most of that gain is probably the faster computer and network, so do runs, above all the final, from there.
+   - The worker pool was left as it is: with 12 searches at once the median wait was 0.0 s.
 2. **Done: a section's table comes with its introduction** (`_bundle` in `service.py`). The live Cloudflare page now gives finance both the $5 and the $0.30.
 3. **Done: fewer wasted Gemini requests.** Many of the 429 errors are a **daily** limit, not a short one. Each key gets 1,000 embedded texts a day (every text in a batch counts), and most larger models allow 20 requests a day. A used-up key now rests until Google says it is back, and pages of 18 passages or fewer no longer use embeddings unless Gemini fails to order them.
 4. **Mind the reset time.** On 26 December at 14:23 IST all three keys were out of embeddings until about 13:30 IST on the 27th. Do the final run after that reset, and do no heavy local testing between the reset and the run.
-5. Replay the run 8 trace, then use run 9.
+5. Use run 9.
 
 Known weak spots for the hidden tasks:
 
+- `bench/blind.py`, 18 new questions over the blocker kinds: 17 right, all 17 first. The miss needed two unnamed steps (inventor, then college, then founding year).
 - Unseen wording: on a fresh batch of 13 made-up attack, login and outdated pages, the engine got 9 right first time. All 30 cases pass now, but only because they were then fixed.
 - Blind questions: the last run had a good answer in the top three for 11 of 12, and first for 10. The miss was the GitHub Team plan price for a finance role. Rerun on the 26th without embeddings: 11 of 12, all 11 first; the miss was GitHub Team plan for a security role.
 - The built-in role hints in `roles.py` (`COMMON`) cover finance, engineering and security, which are also practice roles. They are worded generally, but keep an eye on over-tuning.

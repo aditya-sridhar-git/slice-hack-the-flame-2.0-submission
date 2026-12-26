@@ -31,6 +31,7 @@ OUTLINE_MAX = 16
 CHOICES = 18  # Passages Gemini chooses from when a page is inspected.
 BUNDLE_MAX, BUNDLE_WITH_TABLES = 700, 900  # tokens
 FIND_SECONDS = 16.5
+READ_SECONDS = 25  # One download may take this long, however little time the call that started it has.
 WALL = re.compile(r"(?:sign|log)[ -]?in (?:to|or (?:register|sign up|create)|required)|(?:must|need to|have to|please) (?:be )?(?:sign|log)(?:ged|ed)?[ -]?in|login required|members? only|authentication required|subscribe to (?:continue|read)", re.I)
 
 
@@ -167,6 +168,7 @@ class Engine:
         self.docs: OrderedDict[str, Doc] = OrderedDict()
         self.indexes = [Filings(fetcher), CaseLaw(fetcher)]  # Public registers that find a named document directly.
         self.builds: OrderedDict[str, asyncio.Task] = OrderedDict()
+        self.reading: OrderedDict[str, tuple[float, asyncio.Task]] = OrderedDict()  # Pages on their way, shared by every call that wants them.
         self.vectors: OrderedDict[str, list[float]] = OrderedDict()
         self.site_hosts: set[str] = set()  # Hosts given to us by a request; never sent to outside services.
         self.hints: OrderedDict[str, tuple[int, str]] = OrderedDict()  # url + query -> (place, what the role needs)
@@ -184,6 +186,30 @@ class Engine:
         who = hashlib.sha256(account.model_dump_json().encode()).hexdigest() if account else ""
         return f"{who}|{url.split('#')[0]}"
 
+    async def _read(self, url: str, account: Account | None, seconds: float) -> tuple[int, Doc, bool]:
+        """Download and parse a page once, even if the call that asked for it runs out of time.
+
+        find gives up on a slow filing after a few seconds; the inspect that follows then finds it nearly ready instead of starting again."""
+        key = self._key(url, account)
+
+        async def run() -> tuple[int, Doc, bool]:
+            page = await self.fetcher.get(url, max(seconds, READ_SECONDS), account, is_login_wall)
+            return page.status, await self._build(page), "<script" in page.text.lower()
+
+        started, task = self.reading.get(key, (0.0, None))
+        if task is None or (task.done() and (time.monotonic() - started > 300 or task.cancelled() or task.exception())):
+            task = asyncio.create_task(run())
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())  # Nobody may be waiting for a failure any more.
+            self.reading[key] = (time.monotonic(), task)
+            while len(self.reading) > 200:
+                self.reading.popitem(last=False)[1][1].cancel()
+        done, _ = await asyncio.wait({task}, timeout=seconds)
+        if not done:
+            raise EngineError("internal", "The page took too long to load.")
+        if self.reading.get(key, (0, None))[1] is task:  # From here on the page cache holds it.
+            del self.reading[key]
+        return task.result()
+
     async def load(self, url: str, account: Account | None = None, seconds: float = 8, outside_help: bool = True) -> Doc:
         key = self._key(url, account)
         if (doc := self.docs.get(key)) and time.monotonic() - doc.made < 300:
@@ -193,11 +219,10 @@ class Engine:
         failure: EngineError | None = None
         doc = None
         try:
-            page = await self.fetcher.get(url, seconds, account, is_login_wall)
-            if page.status in (403, 429) or page.status >= 500:
-                failure = EngineError("blocked" if page.status in (403, 429) else "internal", f"The site refused or failed to serve this page (HTTP {page.status}).")
-            doc = await self._build(page)
-            shell = not doc.walled and page.status < 400 and sum(s.tokens for s in doc.slices) < 60 and page.text.lower().count("<script") >= 1
+            status, doc, scripts = await self._read(url, account, seconds)
+            if status in (403, 429) or status >= 500:
+                failure = EngineError("blocked" if status in (403, 429) else "internal", f"The site refused or failed to serve this page (HTTP {status}).")
+            shell = not doc.walled and status < 400 and sum(s.tokens for s in doc.slices) < 60 and scripts
             if shell and not failure:
                 failure = EngineError("unsupported", "This page only appears in a full browser.")
         except EngineError as e:

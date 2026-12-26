@@ -1,7 +1,7 @@
 """Replay a practice trace with its real timing, without using a run: python bench/replay.py TRACE.jsonl [LAST_SECOND]
 
 Every find and inspect is sent at the moment the benchmark sent it. Prints how long each took and what came first."""
-import asyncio, json, logging, sys, time
+import asyncio, json, logging, os, sys, time
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
 sys.path.insert(0, "."); sys.stdout.reconfigure(encoding="utf-8")
@@ -10,14 +10,14 @@ logging.basicConfig(level=logging.WARNING); logging.getLogger("engine").setLevel
 async def main():
     from engine import api
     from engine.contracts import FindRequest, InspectRequest
-    e = api.make_engine() if hasattr(api, "make_engine") else api.build_engine(ProcessPoolExecutor(8))
+    e = api.make_engine() if hasattr(api, "make_engine") else api.build_engine(ProcessPoolExecutor(max(2, min(8, (os.cpu_count() or 4) // 2))))  # As many as the server uses.
     await e.prepare()
     from engine.api import build_doc, Fetched
     rows = []
     for l in open(sys.argv[1], encoding="utf-8"):
         r = json.loads(l)
         if r["path"] != "/open" and not r["request"].get("account"):
-            rows.append((datetime.strptime(r["at"], "%H:%M:%S").timestamp() - r["ms"] / 1000, r))
+            rows.append(((datetime.strptime(r["at"], "%H:%M:%S") - datetime(1900, 1, 1)).total_seconds() - r["ms"] / 1000, r))
     first = min(t for t, _ in rows); last = float(sys.argv[2]) if len(sys.argv) > 2 else 999
     t0 = time.monotonic(); out = []
     async def one(at, r):
