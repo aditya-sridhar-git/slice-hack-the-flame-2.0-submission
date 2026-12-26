@@ -1,8 +1,8 @@
 const TASKS = 55;
 const SOLVED = 54;
 const US = "opus-magnum";
-/** Teams tied on the practice leaderboard, in its order; a team with several entries is listed once. */
-const TEAMS = ["Schrodinger's Cats", "Quantyx", "Python Patakas", "Team Slay", US];
+/** Teams tied on the practice leaderboard, ours first; a team with several entries is listed once. */
+const TEAMS = [US, "Team Slay", "Python Patakas", "Quantyx", "Schrodinger's Cats"];
 
 /** Our best practice result on the official benchmark, beside the teams we tie with. */
 export function Score() {

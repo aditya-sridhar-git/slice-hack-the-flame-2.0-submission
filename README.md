@@ -46,7 +46,7 @@ npm install
 Start the engine and the site in two terminals:
 
 ```sh
-uv run python -m engine.api --port 8787
+uv run uvicorn api.index:app --port 8787
 npm run dev
 ```
 

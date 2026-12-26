@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Approach } from "./components/Approach";
 import { Architecture } from "./components/Architecture";
+import { Blockers } from "./components/Blockers";
 import { Console } from "./components/Console";
 import { PageSlices } from "./components/PageSlices";
 import { Score } from "./components/Score";
@@ -77,8 +79,13 @@ export function App() {
   return (
     <>
       <header className="topbar">
-        <a href="/" className="logo">Slice</a>
+        <div className="brand">
+          <a href="/" className="logo">Slice</a>
+          <span>Team opus-magnum</span>
+        </div>
         <nav className="row" aria-label="Main">
+          <a href="#approach" className="text-link">Our approach</a>
+          <a href="#blockers" className="text-link">10 blockers</a>
           <a href="#score" className="text-link">Our score</a>
           <a href="#architecture" className="text-link">How it works</a>
           <a href="#backend" className="text-link">Talk to the backend</a>
@@ -90,7 +97,7 @@ export function App() {
           <div className="hero-inner">
             <div className="hero-copy">
               <h1>The right slice of the right page.</h1>
-              <p>Slice is a search engine for AI agents. It reads the pages, cuts them into slices and returns only the one that answers, chosen for whoever is asking.</p>
+              <p>Ask about one country in a medal table, and your AI agent gets that row: 63 tokens instead of a 7,026-token page. Slice reads the live page, keeps its exact words and picks what suits the reader.</p>
             </div>
             <form className="card ask" onSubmit={(e: FormEvent) => { e.preventDefault(); run(query, role); }}>
               <div className="field">
@@ -199,6 +206,8 @@ export function App() {
           )}
         </div>
 
+        <Approach />
+        <Blockers />
         <Score />
         <Architecture />
         <Console example={EXAMPLES[0]} />
