@@ -91,7 +91,7 @@ async def test_inspect_answers_in_time_after_a_slow_page_and_a_slow_gemini(monke
     asked = []
 
     class LLM(FakeLLM):
-        async def json(self, prompt, schema, seconds):
+        async def json(self, prompt, schema, seconds, together=False):
             asked.append(seconds)
             return {"best": []}
     e = engine({U: page("".join(f"<h2>Part {i}</h2><p>{LONG}</p>" for i in range(6)))}, llm=LLM())

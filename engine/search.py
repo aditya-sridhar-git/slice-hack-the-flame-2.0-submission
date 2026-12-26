@@ -24,6 +24,7 @@ class Hit:
     title: str = ""
     snippet: str = ""
     date: str | None = None
+    text: str = ""  # The page as the search service read it, up to TEXT_MAX characters.
 
 
 def canonical(url: str) -> str:
@@ -48,19 +49,22 @@ def iso_date(value) -> str | None:
         return None
 
 
+TEXT_MAX = 9_500  # The service cuts pages off soon after this.
+
+
 class Tavily:
     def __init__(self, key: str, client: httpx.AsyncClient | None = None):
         self.key, self.client = key, client or httpx.AsyncClient()
 
     async def search(self, query: str, max_age_days: int | None, seconds: float, domain: str | None = None) -> list[Hit]:
-        body: dict = {"query": query[:390], "max_results": 10, "include_published_date": True}
+        body: dict = {"query": query[:390], "max_results": 10, "include_published_date": True, "include_raw_content": "markdown"}
         if domain:
             body["include_domains"] = [domain]
         if max_age_days:
             body["start_date"] = (date.today() - timedelta(days=max_age_days)).isoformat()
         r = await self.client.post(TAVILY + "search", headers={"Authorization": f"Bearer {self.key}"}, json=body, timeout=seconds)
         r.raise_for_status()
-        return [Hit(x["url"], squash(x.get("title", "")), squash(x.get("content", "")), iso_date(x.get("published_date"))) for x in r.json().get("results", [])]
+        return [Hit(x["url"], squash(x.get("title", "")), squash(x.get("content", "")), iso_date(x.get("published_date")), x.get("raw_content") or "") for x in r.json().get("results", [])]
 
     async def extract(self, url: str, seconds: float) -> str:
         r = await self.client.post(TAVILY + "extract", headers={"Authorization": f"Bearer {self.key}"}, json={"urls": [url]}, timeout=seconds)

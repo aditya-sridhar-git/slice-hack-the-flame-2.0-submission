@@ -22,7 +22,7 @@ from .roles import Roles, subject, usual_for
 from .caselaw import CaseLaw
 from .court import court_opinion
 from .filings import Filings, filing_title
-from .search import PREVIEW, english_edition, original_address, other_editions, own_site, missing_parts, same_owner, tidy, Hit, Tavily, canonical, parse_site_results, site_search_url
+from .search import PREVIEW, TEXT_MAX, english_edition, original_address, other_editions, own_site, missing_parts, same_owner, tidy, Hit, Tavily, canonical, parse_site_results, site_search_url
 from .slice import Slice, excerpt, make_slices, tokens
 from .trust import written_date, OFFICIAL, outdated_notice, page_date, shingles, trust_score
 
@@ -293,6 +293,15 @@ class Engine:
             return doc
         return await asyncio.to_thread(build_doc, page)
 
+    async def _from_search(self, hit: Hit) -> Doc:
+        """A page that refused us or was too slow, from the text that came with the search result."""
+        doc = await self._build(Fetched(hit.url, 200, "text/markdown", hit.text))
+        doc.title, doc.date = hit.title or doc.title, doc.date or hit.date
+        add_warning(doc.warnings, "partial", "Read through a text extraction service because the site blocked a direct visit; hidden text could not be checked.")
+        if len(hit.text) < TEXT_MAX:  # Complete, so inspect and open can use it as well.
+            self.docs.setdefault(self._key(hit.url, None), doc)
+        return doc
+
     async def _extract(self, url: str, seconds: float) -> Doc | None:
         try:
             text = await self.tavily.extract(url, seconds)
@@ -454,6 +463,9 @@ class Engine:
         for k, t in tasks.items():
             if t.done() and not t.cancelled() and not t.exception():
                 docs[k] = t.result()
+            elif len(hits[k].text) > 400 and not req.source and not req.account:  # The search service could read it, so inspect can too.
+                t.cancel()
+                docs[k] = await self._from_search(hits[k])
             else:
                 t.cancel()
                 if t.done() and k not in exact_keys:
@@ -540,7 +552,8 @@ class Engine:
             keep = range(len(sl)) if len(sl) <= 40 else sorted(set(keyword_rank(want, [s.content for s in sl], [s.title for s in sl])[:40]) | {0})
             for i in keep:
                 owner.append(k); pool.append(sl[i])
-        scores = await self.rank_slices(want, pool, min(2, left() - 6.5), 8)
+        # Gemini reads the likeliest passages of every page next, so vectors here would only use up their small daily allowance.
+        scores = await self.rank_slices(want, pool, min(2, left() - 6.5), 8, vectors=not self.llm)
         marks.append(("scored", left()))
         best: dict[str, list[int]] = {}
         for i in sorted(scores, key=lambda i: -scores[i]):
@@ -568,6 +581,9 @@ class Engine:
         final = [order[i] for i, _ in ranked] + [k for k in order if k not in reasons]
         # An agent will read the first result, so it must be a page we could open; previews of a site come after the real one.
         final.sort(key=lambda k: 1.5 * (k in unread) + (k in slow) + 2 * bool(PREVIEW.search(site(k) + ".")) + 4 * (k not in reasons))
+        # Asked for the official word, trackers and news about it come after the site that published it.
+        if original_site and re.search(r"\bofficial\b", req.query, re.I):
+            final.sort(key=lambda k: not (k in reasons and k not in unread | slow and same_owner(site(k), original_site)))
         # When the question names one document and a public register has it, that document is the first result.
         final.sort(key=lambda k: k not in exact_keys[:1])
         # Paid lists that copy each other go last, but stay listed.
@@ -623,7 +639,7 @@ class Engine:
         sure = named_tables(req.query, [(i, s.title, s.content) for i, s in enumerate(slices) if s.kind == "table"], doc.title) if "the reader's role is" not in need else []
         for_need, ids = self.chosen.get(f"{canonical(req.url)}|{req.query}", ("", []))
         where = {s.slice_id: i for i, s in enumerate(slices)}
-        chosen = [where[x] for x in ids if x in where] if for_need == need and not sure else []
+        chosen = [where[x] for x in ids if x in where] if for_need == need and not sure and "the reader's role is" not in need else []  # A role has several questions: look at the whole page.
         # On a short page Gemini reads every passage anyway, so vectors would only use up the daily allowance.
         scores = await self.rank_slices(need, slices, min(3.5, left() - 2), vectors=len(slices) > CHOICES and not sure and not chosen)
         order = sorted(range(len(slices)), key=lambda i: (-scores.get(i, 0), i))
