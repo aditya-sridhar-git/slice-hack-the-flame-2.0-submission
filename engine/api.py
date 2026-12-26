@@ -33,7 +33,7 @@ def build_engine(workers: Executor | None = None) -> Engine:
     keys = [v for k, v in env.items() if k.startswith("GEMINI_API_KEY")]
     models = [m.strip() for m in env.get("GEMINI_MODELS", "").split(",")]
     tavily = Tavily(env["TAVILY_API_KEY"]) if env.get("TAVILY_API_KEY") else None
-    return Engine(Fetcher(), tavily, Gemini(keys, models) if any(keys) else None, workers)
+    return Engine(Fetcher(contact=env.get("BOT_CONTACT", "")), tavily, Gemini(keys, models) if any(keys) else None, workers)
 
 
 def fail(code: str, message: str) -> JSONResponse:

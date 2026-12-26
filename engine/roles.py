@@ -12,7 +12,7 @@ from .rank import terms
 from .slice import excerpt
 
 _PLAN = {"type": "OBJECT", "properties": {"needs": {"type": "STRING"}, "searches": {"type": "ARRAY", "items": {"type": "STRING"}}}, "required": ["needs", "searches"]}
-_RESOLVED = {"type": "OBJECT", "properties": _PLAN["properties"] | {"site": {"type": "STRING"}, "date": {"type": "STRING"}}, "required": ["needs", "date", "searches", "site"], "propertyOrdering": ["needs", "date", "searches", "site"]}
+_RESOLVED = {"type": "OBJECT", "properties": _PLAN["properties"] | {"site": {"type": "STRING"}, "newest": {"type": "STRING"}, "newest_date": {"type": "STRING"}, "date": {"type": "STRING"}}, "required": ["newest", "newest_date", "needs", "date", "searches", "site"], "propertyOrdering": ["newest", "newest_date", "needs", "date", "searches", "site"]}
 _NUMBERS = {"type": "OBJECT", "properties": {"best": {"type": "ARRAY", "items": {"type": "INTEGER"}}}, "required": ["best"]}
 
 
@@ -122,10 +122,13 @@ class Roles:
         key = (query.lower().strip(), "")
         if key in self.cache:
             return self.cache[key]
-        prompt = (f"Today is {date.today().isoformat()}. Someone typed this search: {query!r}. It describes something without naming it.\n"
+        limit = as_of(query)
+        prompt = ((f"The day that counts is {limit}: whatever came out later does not exist yet, even if the results below mention it. " if limit else f"Today is {date.today().isoformat()}. ") + f"Someone typed this search: {query!r}. It describes something without naming it.\n"
                   "Work out what it means from the search results below, not from memory; if they disagree with what you remember, the results win. "
                   "For the dates of past releases you may also use what you know: take the latest one dated on or before the day that counts, even if the results only show earlier ones. "
                   "If the results do not settle it, say in needs that it is not settled and write searches that would settle it.\n"
+                  "newest: only for questions about editions, versions or releases, otherwise empty: the newest one that was already out on the day that counts, with its date, and the one just before it, with its date. If the search asks for the newest, needs and searches are about the first of these two; if it asks for the one before the newest, they are about the second.\n"
+                  "newest_date: when the first of these two came out, as YYYY-MM-DD, or empty.\n"
                   "needs: under 25 words, name the thing it most likely means and the fact asked for; if that fact is a count, amount or date, say so. For editions, versions and years, find the newest one that has already happened by today (a yearly event usually held earlier in the year than today has a newest edition this year, even if the results mostly show older ones), and use that one. Count back only if the search itself says so (before, previous, prior, second newest): the one before the most recent is one edition earlier than that, and the searches must then use that earlier year only.\n"
                   "searches: two keyword searches, 3 to 8 words, that use the actual name or year. The first finds the exact document or page that states the answer, and keeps the kind of document the search asks for (such as front matter, release notes or annual report).\n"
                   "If the search gives a date of its own ('as of March 2020'), count from that date instead of today: anything released after it does not exist yet. "
@@ -136,11 +139,14 @@ class Roles:
         try:
             end = time.monotonic() + seconds
             data = await self.llm.json(prompt, _RESOLVED, seconds, together=True)
-            limit, when = as_of(query), str(data.get("date") or "")
-            if limit and re.fullmatch(r"\d{4}-\d\d-\d\d", when) and when > limit and end - time.monotonic() > 1:
+            when = max((d for d in (str(data.get(f) or "") for f in ("newest_date", "date")) if re.fullmatch(r"\d{4}-\d\d-\d\d", d)), default="")
+            if limit and when > limit and end - time.monotonic() > 1:
                 # It named something that did not exist yet on the day that counts. Say so and ask once more.
-                data = await self.llm.json(prompt + f"\n\nAn earlier attempt answered: {data.get('needs')} That came out on {when}, which is after {limit}, so it cannot be right. "
-                                           f"Take the latest one that came out on or before {limit}, and count back from that one if the search asks for an earlier one.", _RESOLVED, end - time.monotonic())
+                try:
+                    data = await self.llm.json(prompt + f"\n\nAn earlier attempt answered: {data.get('newest')} {data.get('needs')} It counted something that came out on {when}, which is after {limit}, so it cannot be right. "
+                                               f"Take the latest one that came out on or before {limit}, and count back from that one if the search asks for an earlier one.", _RESOLVED, end - time.monotonic())
+                except LLMUnavailable:
+                    pass  # A doubtful answer still finds pages about the right thing.
             site = re.sub(r"^https?://|/.*$", "", str(data.get("site") or "").strip().lower())
             self.sites[query] = site if re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", site) else ""
             found = clip(str(data.get("needs", ""))), [clip(s, 120) for s in data.get("searches", []) if isinstance(s, str) and s.strip()][:2]

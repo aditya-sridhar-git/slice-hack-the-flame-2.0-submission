@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import re
 import socket
@@ -65,15 +66,16 @@ async def resolve(host: str) -> list[str]:
 
 
 class Fetcher:
-    def __init__(self, client: httpx.AsyncClient | None = None, resolver=resolve):
+    def __init__(self, client: httpx.AsyncClient | None = None, resolver=resolve, contact: str = ""):
         self.client = client or httpx.AsyncClient(
-            headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Language": "en"},
+            headers={"User-Agent": f"SliceSearchBot/0.1 ({contact}) httpx/{httpx.__version__}" if contact else UA, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Language": "en"},
             limits=httpx.Limits(max_connections=150, max_keepalive_connections=60), follow_redirects=False)
         # The shared client must never remember cookies, or one sign-in would leak into other requests.
         self.client.cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
         self.resolver = resolver
         self.workers = None  # Set by the engine: PDFs are then read in other processes, several at a time.
         self._safe: dict[str, float] = {}
+        self._polite = asyncio.Semaphore(8)  # Wikipedia's robot policy: fewer than 10 requests at once.
 
     async def check(self, url: str) -> None:
         """Refuse anything that is not a public web address."""
@@ -106,7 +108,7 @@ class Fetcher:
             if own and allowed_host:
                 cookies.set_cookie_header(request)
             try:
-                async with asyncio.timeout(left):
+                async with asyncio.timeout(left), self._polite if (host or "").endswith(".wikipedia.org") else contextlib.nullcontext():
                     r = await self.client.send(request, stream=True)
                     try:
                         if own and allowed_host:

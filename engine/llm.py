@@ -32,6 +32,7 @@ class Gemini:
         self.attempt_seconds, self.hedge_seconds = attempt_seconds, hedge_seconds
         self.rest: dict[tuple[int, str], float] = {}  # (key number, model) -> not before
         self.speed: dict[str, float] = {}
+        self.proven: set[str] = set()  # Models that have answered at least once.
         self.used: dict[tuple[int, str], float] = {}  # (key number, model) -> last use
         self.sent = 0  # Requests made, to keep an eye on the allowance.
         self.waiting: dict[str, list[tuple]] = {}  # Questions about to leave together.
@@ -40,7 +41,8 @@ class Gemini:
 
     def _combos(self, models: list[str]) -> list[tuple[int, str]]:
         now = time.monotonic()
-        order = sorted(models, key=lambda m: self.speed.get(m, 5))
+        # A model that never answered, because it is used up or overloaded, is only a last resort: trying it costs a request and time.
+        order = sorted(models, key=lambda m: (m not in self.proven, self.speed.get(m, 5)))
         # The key that has rested longest goes first, so that no key reaches its limit per minute before the others.
         return [(k, m) for m in order for k in sorted(range(len(self.keys)), key=lambda k: self.used.get((k, m), 0))
                 if self.rest.get((k, m), 0) <= now and self.rest.get((k, "*"), 0) <= now]
@@ -83,6 +85,7 @@ class Gemini:
                 raise
             if r.status_code == 200:
                 took = time.monotonic() - started
+                self.proven.add(model)
                 self.speed[model] = 0.7 * self.speed.get(model, took) + 0.3 * took
                 return r.json()
             self._bench(key, model, r.status_code, r.text[:5000])
@@ -93,7 +96,11 @@ class Gemini:
                 left = deadline - time.monotonic()
                 # When a model hangs it hangs on every key, so what starts beside it is another model.
                 waiting_on = [busy[t] for t in running]
-                combo = next((c for c in self._combos(models) if c not in tried and c[1] not in waiting_on), None) if len(running) < 3 else None
+                # Only if no other model is known to work, the same one on another key.
+                free = [c for c in self._combos(models) if c not in tried] if len(running) < 3 else []
+                combo = min(free, key=lambda c: (c[1] in waiting_on and c[1] not in self.proven, c[1] not in self.proven, c[1] in waiting_on), default=None)
+                if combo and combo[1] in waiting_on and combo[1] not in self.proven:
+                    combo = None
                 if left < 0.2:
                     break
                 if combo is None and not running:
@@ -237,7 +244,7 @@ class Gemini:
 
     async def warm_up(self) -> None:
         """Learn which models answer quickly, so slow ones are not tried first."""
-        async def probe(model: str, key: int) -> None:
+        async def probe(model: str, key: int, tries: int = 3) -> None:
             started = time.monotonic()
             try:
                 async with asyncio.timeout(8):
@@ -245,8 +252,11 @@ class Gemini:
                                                json={"contents": [{"parts": [{"text": "Reply with the word ok."}]}]})
                 if r.status_code == 200:
                     self.speed[model] = time.monotonic() - started
+                    self.proven.add(model)
                 else:
                     self._bench(key, model, r.status_code, r.text[:5000])
+                    if r.status_code != 404 and tries > 1 and len(self.keys) > 1:  # That key may be the problem, not the model.
+                        await probe(model, (key + 1) % len(self.keys), tries - 1)
             except (TimeoutError, httpx.HTTPError):
                 self._bench(key, model, 0, "")
         if self.keys:

@@ -92,3 +92,20 @@ async def test_keys_take_turns():
         await g.json(f"say w{i}", ONE, 3)
     used = [k for k, _ in g.log]
     assert sorted(used[:6]) == sorted(used[6:]) == list("abcdef")
+
+
+async def test_a_model_that_never_answered_is_not_tried_while_another_works():
+    asked = []
+
+    async def handler(request):
+        model = str(request.url).split("/models/")[1].split(":")[0]
+        asked.append(model)
+        if model == "works" and asked.count("works") == 2:
+            await asyncio.sleep(3)  # One slow answer: the backup goes to the same model on another key.
+        return httpx.Response(200 if model == "works" else 429, json={"candidates": [{"content": {"parts": [{"text": '{"a": 1}'}]}}]})
+    g = Gemini(["k1", "k2", "k3"], ["used-up", "works"], httpx.AsyncClient(transport=httpx.MockTransport(handler)), hedge_seconds=0.05)
+    await g.warm_up()
+    g.speed = {"works": 9.0, "used-up": 0.1}
+    for i in range(3):
+        assert await g.json(f"q{i}", {}, 2) == {"a": 1}
+    assert "used-up" not in asked[4:] and asked.count("works") == 5

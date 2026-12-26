@@ -51,3 +51,16 @@ async def test_something_from_after_that_day_is_asked_again_once():
         return {"needs": "Widget 9" if late else "Widget 8", "date": "2025-08-12" if late else "2025-02-01", "searches": ["widget 9" if late else "widget 8"], "site": ""}
     needs, searches = await Roles(FakeLLM(reply)).resolve("newest Widget release as of March 1, 2025", [])
     assert needs == "Widget 8" and searches == ["widget 8"] and len(prompts) == 2 and "after 2025-03-01" in prompts[1]
+
+
+async def test_the_first_answer_is_kept_when_asking_again_fails():
+    from engine.llm import LLMUnavailable
+    prompts = []
+
+    def reply(p):
+        prompts.append(p)
+        if len(prompts) > 1:
+            raise LLMUnavailable("busy")
+        return {"needs": "Widget 9", "newest_date": "2025-08-12", "date": "", "searches": ["widget 9"], "site": ""}
+    needs, _ = await Roles(FakeLLM(reply)).resolve("newest Widget release as of March 1, 2025", [])
+    assert needs == "Widget 9" and len(prompts) == 2 and "day that counts is 2025-03-01" in prompts[0]

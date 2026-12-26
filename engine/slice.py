@@ -87,7 +87,7 @@ def _caption(before: list[str]) -> str:
     lines = [l.strip() for l in "\n".join(before[-4:]).split("\n")][-4:]
     out: list[str] = []
     for l in reversed(lines):
-        if re.fullmatch(r"\(.*\)|[\d\s.|-]*|table of contents|\[?edit\]?|edit links|from wikipedia, .*", l, re.I):
+        if re.fullmatch(r"\(.*\)|[\d\s.|-]*|table of contents|\[?edit\]?|edit links|from wikipedia, .*|(?:[‡†§¶*•]+|key|legend)[\s:].*", l, re.I):  # The last ones explain symbols.
             continue
         if len(l) > 110 or l.endswith((".", ";")):
             break

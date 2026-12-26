@@ -77,11 +77,53 @@ def named_tables(query: str, tables: list[tuple[int, str, str]], page: str = "")
     if not best:
         return []
     best.sort(key=lambda b: b[:3], reverse=True)
-    run, n, i, held, rows = best[0]
-    if not held or n < 0.4 * len(rows) and not (run[1] >= 2 and n):
+    # A table with the right name but not the rows, such as a fact box, gives way to one for the same year that has them.
+    best = [b for b in best if b[0][0] == best[0][0][0] and b[1] and (b[1] >= 0.4 * len(b[4]) or b[0][1] >= 2)]
+    if not best:
         return []
+    _, _, i, held, _ = best[0]
     more = max((b for b in best[1:] if tables_title(tables, -b[2]) == tables_title(tables, -i)), key=lambda b: len(b[3] - held), default=None)
     return [-i] + ([-more[2]] if more and more[3] - held else [])
+
+
+def subject_table(query: str, tables: list[tuple[int, str, str]], page: str = "") -> int | None:
+    """The table named in the question that has a row for its subject: the medal table with a line for Norway in it,
+    not a page about Norway, whose tables list only its own sports and years."""
+    years = set(re.findall(r"\b(?:19|20)\d\d\b", query))
+    called = re.search(r"\b(\w+)\s+(standings|rankings?|table|tally|leaderboard)\b", query, re.I)
+    if not called:
+        return None
+    kind = {_stem(w) for w in terms(called[0])}  # "final standings" is not met by a group's standings
+    names = {_stem(w) for w in terms(" ".join(re.findall(r"\b[A-Z][\w'-]+", query)))}
+    for i in named_tables(query, tables, page):
+        _, title, content = next(t for t in tables if t[0] == i)
+        about = f"{page} {title}"
+        if years and not years & set(re.findall(r"\b(?:19|20)\d\d\b", about)):
+            continue
+        if not kind <= {_stem(w) for w in terms(about)}:
+            continue
+        subjects = names - {_stem(w) for w in terms(about)}
+        for line in content.split("\n"):
+            cells = [c.strip() for c in line.strip("| ").split("|")]
+            labels = {_stem(w) for c in cells[:3] for w in terms(c)}
+            if len(cells) >= 4 and subjects & labels and sum(bool(re.match(r"[+\-\u2212]?\d", c)) for c in cells) >= 3:
+                return i
+    return None
+
+
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_DAY = rf"(?:\b(?:19|20)\d\d-\d\d-\d\d\b|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH},?\s+(?:19|20)\d\d\b|\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+(?:19|20)\d\d\b)"
+
+
+def versions(text: str) -> list[str]:
+    return list(dict.fromkeys(re.findall(r"(?<![\d.])\d+\.\d+(?:\.\d+)?(?![\d.]*\d)", text)))
+
+
+def states_date_of(version: str, text: str) -> bool:
+    """Whether a text gives the day a version came out: "Go 1.23 is released, 13 August 2024", "3.49.0 | 2025-02-06"."""
+    v = rf"(?<![\d.]){re.escape(version)}{'' if version.count('.') > 1 else '(?:[.]0)?'}(?![.]?\d)"
+    gap = r"(?:(?!\d+[.]\d+)[^\n])"  # A date behind another number belongs to that one: "1.24 | latest 1.24.11 | 2026-02-03".
+    return bool(re.search(rf"(?:{v}{gap}{{0,60}}(?:\n{gap}{{0,60}}){{0,4}}?{_DAY}|{_DAY}[ \t|:\u2013\u2014-]{{1,8}}(?:[A-Za-z]+[ \t]?){{0,2}}{v})", text, re.I))
 
 
 def tables_title(tables: list[tuple[int, str, str]], number: int) -> str:
