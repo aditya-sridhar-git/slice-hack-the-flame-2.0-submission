@@ -134,6 +134,8 @@ def original_address(url: str) -> str:
     # The raw text copy a manual keeps beside each page: the page itself is the one to cite.
     url = re.sub(r"/index\.md$", "/", url)
     url = re.sub(r"^(https://docs\.aws\.amazon\.com/.+)\.md$", r"\1.html", re.sub(r"^(https://(?:docs\.)?cloud\.google\.com/.+)\.md\.txt$", r"\1", url))
+    # A registry is one page of tables; its text, XML and CSV files are copies of it for programs.
+    url = re.sub(r"^(https?://www\.iana\.org/assignments/[^/?#]+)/[^/?#]+\.(?:txt|xml|xhtml|csv)$", r"\1", url)
     p = urlsplit(url)
     if "@" in p.netloc:  # Somebody's name and password in a link are not ours to use or pass on.
         p = p._replace(netloc=p.netloc.rpartition("@")[2])

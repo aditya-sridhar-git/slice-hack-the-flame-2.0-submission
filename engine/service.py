@@ -199,6 +199,7 @@ class Engine:
         self.encyclopedia = Encyclopedia(fetcher)
         self.indexes = [Filings(fetcher), CaseLaw(fetcher), Standards()]  # Public registers that find a named document directly.
         self.builds: OrderedDict[str, asyncio.Task] = OrderedDict()
+        self.ahead: set[asyncio.Task] = set()  # Pages being read before anyone asked for them.
         self.reading: OrderedDict[str, tuple[float, asyncio.Task]] = OrderedDict()  # Pages on their way, shared by every call that wants them.
         self.vectors: OrderedDict[str, list[float]] = OrderedDict()
         self.site_hosts: set[str] = set()  # Hosts given to us by a request; never sent to outside services.
@@ -279,6 +280,14 @@ class Engine:
         while len(self.docs) > 400:
             self.docs.popitem(last=False)
         return doc
+
+    def load_ahead(self, urls: list[str]) -> None:
+        """Start reading pages that will probably be needed, so a slow search elsewhere does not hold them up."""
+        for url in urls:
+            task = asyncio.create_task(self.load(url, None, 8, outside_help=False))
+            self.ahead.add(task)
+            # Whoever needs a page that failed tries again and reports the failure.
+            task.add_done_callback(lambda t: (self.ahead.discard(t), t.cancelled() or t.exception()))
 
     async def _build(self, page: Fetched) -> Doc:
         if self.workers and len(page.text) > 1500:
@@ -384,7 +393,13 @@ class Engine:
         early = asyncio.create_task(search(req.query, named_by_query)) if named_by_query else None
         thing = asyncio.create_task(about_it()) if not (req.role or req.source or req.account) else None
         first, named = asyncio.create_task(search(req.query)), [asyncio.create_task(lookup(i)) for i in self.indexes if not req.source]
-        usual = [asyncio.create_task(search(q)) for q in standing_searches(req.role, req.query)] if not req.source else []
+        async def search_and_read(q: str) -> list[Hit]:
+            got = await search(q)
+            if not req.account:
+                self.load_ahead([original_address(h.url) for h in got[:4]])
+            return got
+
+        usual = [asyncio.create_task(search_and_read(q)) for q in standing_searches(req.role, req.query)] if not req.source else []
         marks = [("start", left())]
         needs, extra = await self.roles.plan(req.query, req.role, 5 if req.source else 2)
         if not req.role and not req.source:
@@ -790,7 +805,7 @@ class Engine:
             final.sort(key=lambda k: (not standing(k), standing(k) and bool(urlsplit(docs[k].url).query)))
             lead = {k: leads(req.role, req.query, docs[k].url, docs[k].title, docs[k].slices) for k in final if k not in unread | slow and said_by(docs[k].url, own) == 0}
             # One page on the sizes is enough for an engineer; the quotas come right after it.
-            top = next((k for k in final if lead.get(k)), None) if "limits" in usual_for(req.role)[1] else better_lead(lead, [k for k in final if k in lead])
+            top = max((k for k in final if lead.get(k)), key=lead.get, default=None) if "limits" in usual_for(req.role)[1] else better_lead(lead, [k for k in final if k in lead])
             final.sort(key=lambda k: k != top)
         if own and not ranked:  # Gemini gave no order: the maker's own pages are the safest start.
             final.sort(key=lambda k: not (k not in unread | slow and same_owner(site(k), own)))

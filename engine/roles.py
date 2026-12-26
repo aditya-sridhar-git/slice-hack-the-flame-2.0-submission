@@ -38,7 +38,7 @@ COMMON = {
     "sales market": ("What is offered, to whom, and how does it compare?", ["plans", "customers"]),
 }
 # What to look for in any product for these roles. No model is needed, so these searches start with the first one.
-STANDING = {"pricing": ["pricing free tier per month"], "limits": ["quotas limits", "memory and CPU limits"], "security model": ["security isolation", "encryption at rest customer managed keys"]}
+STANDING = {"pricing": ["pricing free tier per month"], "limits": ["quotas limits", "configure memory limits"], "security model": ["security isolation", "encryption at rest customer managed keys"]}
 _PLAN_WORDS = re.compile(r"\b(?:paid|free|pro|enterprise|plans?|pricing|prices?|costs?|what is|an?|the|(?:launch|production|rollout|roll-out|readiness|go-live|pre-launch|architecture|vendor) (?:review|check|checklist|readiness|assessment|approval)|review)\b", re.I)
 
 
@@ -109,7 +109,9 @@ def leads(role: str | None, query: str, url: str, title: str, slices: list) -> i
     if not (any(p in wanted for p in path.split("/")[:-1]) or wanted and wanted <= set(re.findall(r"[a-z0-9]{3,}", title.lower()))):
         return 0  # About a sibling product, or about all of them.
     if "limits" in words:
-        return int(any(sizes_table(s.content) for s in slices))
+        # The table gives the memory, so the page on memory comes first; what goes live is more often a service than a batch job.
+        name = f"{path} {title}".lower()
+        return 1 + 2 * ("memory" in name) + bool(re.search(r"\bservices?\b", name)) if any(sizes_table(s.content) for s in slices) else 0
     if "security" in words and re.search(r"secur|encrypt|protect|isolat|trust", f"{path} {title}", re.I):
         said = set().union(*(protections(s.content.removeprefix(s.title)) for s in slices if not s.user)) if slices else set()
         # "Encryption for Widgets - Acme Run" is about one part of Acme Run.
@@ -146,7 +148,9 @@ def with_figures(role: str | None, slices: list, picked: list[int], order: list[
     count = {i: figures(role, s.title, s.content, s.kind) for i, s in enumerate(slices) if not s.user}
     if "pricing" in words:
         return _with_free(slices, _with_rates(slices, count, picked, order), order, count)
-    return _with_rates(slices, count, picked, order)
+    picked = _with_rates(slices, count, picked, order)
+    sizes = [i for i in order if not slices[i].user and sizes_table(slices[i].content)]
+    return picked if not sizes or set(sizes) & set(picked[:3]) else [sizes[0], *(i for i in picked if i != sizes[0])]
 
 
 # What stands between two customers, and not only the word "sandbox".

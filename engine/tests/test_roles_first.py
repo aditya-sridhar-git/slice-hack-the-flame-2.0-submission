@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 
-from engine.contracts import FindRequest, InspectRequest, OpenRequest
+from engine.contracts import EngineError, FindRequest, InspectRequest, OpenRequest
 from engine.roles import better_lead, free_amounts, leads, protections, said_by, sizes_table, standing_searches, with_figures
 from engine.slice import Slice
 
@@ -187,3 +187,65 @@ async def test_a_short_page_is_given_whole_to_a_role():
     top = (await ask())["outline"][0]
     text = (await e.open(OpenRequest(contract="agent-search/1", url=url, slice_id=top["slice_id"])))["content"]
     assert "encrypt your settings" in text and "are logged" in text
+
+
+async def test_the_page_on_memory_for_services_goes_before_its_twins():
+    sizes = SITE[MEMORY]
+    pages = {f"{DOCS}/configuring/{part}/{what}": sizes.replace("Memory for Acme Run", f"Configure {what} for {part} | Acme Run") for part in ("jobs", "services") for what in ("cpu", "memory-limits")}
+    SITE.update(pages)
+    _, got = await firsts("engineering", [QUOTAS, *pages], [f"{DOCS}/configuring/jobs/memory-limits", f"{DOCS}/configuring/services/cpu", QUOTAS])
+    assert got[:2] == [f"{DOCS}/configuring/services/memory-limits", QUOTAS]
+
+
+def test_the_table_of_sizes_is_in_the_answer():
+    page = [make(0, "section", "Memory > Set the limit", "Open the console and choose a value."),
+            make(1, "section", "Memory > Roles", "You need the editor role."),
+            make(2, "table", "Memory > Needed for each CPU value", "| CPUs | Memory |\n| --- | --- |\n| 1 vCPU | Up to 4 GiB |\n| 2 vCPU | Up to 8 GiB |\n| 8 vCPU | 4 to 32 GiB |")]
+    assert with_figures("engineering", page, [0, 1], [0, 1, 2])[0] == 2
+    assert with_figures("engineering", page, [0, 2, 1], [0, 1, 2]) == [0, 2, 1]
+
+
+def test_a_raw_copy_of_a_registry_leads_to_the_registry():
+    from engine.search import original_address
+    whole = "https://www.iana.org/assignments/media-types"
+    for copy in ("/media-types.txt", "/media-types.xml", "/media-types.xhtml", "/image.csv"):
+        assert original_address(whole + copy) == whole
+    assert original_address("https://www.iana.org/go/rfc2781") == "https://www.iana.org/go/rfc2781"
+    assert original_address("https://example.org/assignments/a/a.txt") == "https://example.org/assignments/a/a.txt"
+
+
+async def test_pages_from_the_first_searches_load_while_other_searches_are_slow():
+    import time
+
+    class Slow(SiteTavily):
+        async def search(self, query, max_age_days, seconds, domain=None):
+            if query in ("acme run overview", "acme run details"):
+                await asyncio.sleep(5)
+            return await super().search(query, max_age_days, seconds, domain)
+    urls = [OTHER, QUOTAS, MEMORY]
+    e = engine(SITE, {"*": urls}, reader(QUOTAS, MEMORY))
+    e.tavily, get, asked = Slow({"*": urls}), e.fetcher.get, []
+
+    async def slowly(url, *a, **k):
+        asked.append(url)
+        if url == MEMORY:
+            await asyncio.sleep(2.4)
+        return await get(url, *a, **k)
+    e.fetcher.get = slowly
+    got = await e.find(FindRequest(contract="agent-search/1", query="Acme Run launch review", role="engineering", freshness=None), end=time.monotonic() + 9)
+    assert got["results"][0]["url"] == MEMORY and asked.count(MEMORY) == 1
+
+
+async def test_a_page_that_failed_ahead_of_time_is_tried_again():
+    e = engine({KEYS: SITE[KEYS]}, {}, FakeLLM())
+    get, tries = e.fetcher.get, []
+
+    async def flaky(url, *a, **k):
+        tries.append(url)
+        if len(tries) == 1:
+            raise EngineError("internal", "Try later.")
+        return await get(url, *a, **k)
+    e.fetcher.get = flaky
+    e.load_ahead([KEYS])
+    await asyncio.wait(set(e.ahead))
+    assert (await e.load(KEYS, None, 5)).slices and len(tries) == 2 and not e.ahead
