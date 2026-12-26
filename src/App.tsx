@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { AgentCalls } from "./components/AgentCalls";
-import { Flame } from "./components/Flame";
+import { Architecture } from "./components/Architecture";
+import { Console } from "./components/Console";
 import { PageSlices } from "./components/PageSlices";
+import { Score } from "./components/Score";
 import { Button, Loading, Notice } from "./components/ui";
-import { errorText, find, wake } from "./lib/api";
+import { errorText, find, health } from "./lib/api";
 import type { Found } from "./lib/types";
 
 const ROLES = [
@@ -13,13 +14,21 @@ const ROLES = [
   { value: "security", label: "Security" },
 ];
 const OTHER = "other";
+/** Each one shows something a normal search doesn't do. */
 const EXAMPLES = [
-  { query: "Vercel Pro plan", role: "finance" },
-  { query: "Vercel Pro plan", role: "security" },
-  { query: "2016 Summer Olympics medal table Kenya total medals", role: "" },
+  { shows: "One row from a long table", query: "2016 Summer Olympics medal table Kenya total medals", role: "", fill: "blue" },
+  { shows: "A person the question never names", query: "When was the architect of the Sydney Opera House born?", role: "", fill: "green" },
+  { shows: "Prices, because finance is asking", query: "Google Cloud Run production review", role: "finance", fill: "orange" },
+  { shows: "Same question, but security is asking", query: "Google Cloud Run production review", role: "security", fill: "red" },
 ];
 
 type Search = { id: number; query: string; role: string; results?: Found[]; seconds?: number; error?: string };
+type Engine = "starting" | "online" | "offline";
+const ENGINE: Record<Engine, { text: string; fill: string }> = {
+  starting: { text: "Starting the engine", fill: "white" },
+  online: { text: "Engine online", fill: "green" },
+  offline: { text: "Engine offline", fill: "red" },
+};
 
 export function App() {
   const [query, setQuery] = useState("");
@@ -27,13 +36,15 @@ export function App() {
   const [other, setOther] = useState("");
   const [search, setSearch] = useState<Search>();
   const [page, setPage] = useState<Found>();
-  const [sliceId, setSliceId] = useState("");
+  const [engine, setEngine] = useState<Engine>("starting");
   const latest = useRef(0);
   const answer = useRef<HTMLDivElement>(null);
   const role = picked === OTHER ? other.trim() : picked;
   const busy = !!search && !search.results && !search.error;
 
-  useEffect(wake, []);
+  useEffect(() => {
+    health().then((h) => setEngine(h?.ok && h.search && h.gemini_keys > 0 ? "online" : "offline"));
+  }, []);
 
   async function run(q: string, r: string) {
     const text = q.trim();
@@ -43,21 +54,23 @@ export function App() {
     const asked = { id, query: text, role: r };
     setSearch(asked);
     setPage(undefined);
-    setSliceId("");
     requestAnimationFrame(() => answer.current?.scrollIntoView({ block: "start" }));
     try {
       const { results } = await find(text, r);
       if (id !== latest.current) return;
       setSearch({ ...asked, results, seconds: (performance.now() - started) / 1000 });
       setPage(results[0]);
+      setEngine("online");
     } catch (e) {
       if (id === latest.current) setSearch({ ...asked, error: errorText(e) });
     }
   }
 
-  function example(q: string, r: string) {
+  /** Search with the form filled in to match, so the visitor sees what was asked. */
+  function ask(q: string, r: string) {
+    if (busy) return;
     setQuery(q);
-    setPicked(r);
+    if (ROLES.some((x) => x.value === r)) setPicked(r);
     run(q, r);
   }
 
@@ -65,7 +78,12 @@ export function App() {
     <>
       <header className="topbar">
         <a href="/" className="logo">Slice</a>
-        <a href="#agents" className="text-link">Use it from an agent</a>
+        <nav className="row" aria-label="Main">
+          <a href="#score" className="text-link">Our score</a>
+          <a href="#architecture" className="text-link">How it works</a>
+          <a href="#backend" className="text-link">Talk to the backend</a>
+          <span role="status" className={`status fill-${ENGINE[engine].fill}`}>{ENGINE[engine].text}</span>
+        </nav>
       </header>
       <main>
         <section className="hero fill-yellow">
@@ -73,88 +91,117 @@ export function App() {
             <div className="hero-copy">
               <h1>The right slice of the right page.</h1>
               <p>Slice is a search engine for AI agents. It reads the pages, cuts them into slices and returns only the one that answers, chosen for whoever is asking.</p>
-              <form className="ask" onSubmit={(e: FormEvent) => { e.preventDefault(); run(query, role); }}>
-                <label htmlFor="question">Question</label>
-                <div className="ask-row">
-                  <input id="question" className="input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Vercel Pro plan" required autoComplete="off" />
-                  <Button type="submit" busy={busy}>{busy ? "Searching" : "Search"}</Button>
-                </div>
-                <fieldset>
-                  <legend>Who is asking?</legend>
-                  <div className="roles">
-                    {[...ROLES, { value: OTHER, label: "Someone else" }].map((r) => (
-                      <label key={r.label} className="role">
-                        <input type="radio" name="role" value={r.value} checked={picked === r.value} onChange={() => setPicked(r.value)} />
-                        <span>{r.label}</span>
-                      </label>
-                    ))}
-                  </div>
-                  {picked === OTHER && (
-                    <input className="input" aria-label="Their job" placeholder="Disaster relief coordinator" value={other} onChange={(e) => setOther(e.target.value)} autoComplete="off" autoFocus />
-                  )}
-                </fieldset>
-              </form>
             </div>
-            <Flame />
+            <form className="card ask" onSubmit={(e: FormEvent) => { e.preventDefault(); run(query, role); }}>
+              <div className="field">
+                <label htmlFor="question">Ask the live web anything</label>
+                <textarea
+                  id="question"
+                  className="input"
+                  rows={3}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      e.currentTarget.form?.requestSubmit();
+                    }
+                  }}
+                  placeholder="How tall is Mount Everest in the latest survey?"
+                  required
+                />
+              </div>
+              <fieldset>
+                <legend>Who is asking?</legend>
+                <div className="roles">
+                  {[...ROLES, { value: OTHER, label: "Someone else" }].map((r) => (
+                    <label key={r.label} className="role">
+                      <input type="radio" name="role" value={r.value} checked={picked === r.value} onChange={() => setPicked(r.value)} />
+                      <span>{r.label}</span>
+                    </label>
+                  ))}
+                </div>
+                {picked === OTHER && (
+                  <input className="input" aria-label="Their job" placeholder="Disaster relief coordinator" value={other} onChange={(e) => setOther(e.target.value)} autoComplete="off" autoFocus />
+                )}
+              </fieldset>
+              <Button type="submit" busy={busy}>{busy ? "Searching" : "Search"}</Button>
+            </form>
           </div>
         </section>
 
-        <div ref={answer} className="section answer">
-          {!search && (
-            <div className="stack">
-              <h2>Try one</h2>
-              <div className="row">
-                {EXAMPLES.map((x) => (
-                  <Button key={x.query + x.role} variant="white" onClick={() => example(x.query, x.role)}>
-                    {x.query}{x.role && `, for ${x.role}`}
-                  </Button>
-                ))}
-              </div>
-            </div>
-          )}
-          {busy && <Loading text="Searching and reading the pages. This usually takes 5 to 15 seconds." />}
-          {search?.error && (
-            <Notice color="red">
-              <p>{search.error}</p>
-              <Button variant="white" onClick={() => run(search.query, search.role)}>Try again</Button>
-            </Notice>
-          )}
-          {search?.results && !search.results.length && (
-            <div className="stack">
-              <h2>No page answers this</h2>
-              <p>Name the product, place or year you mean, then search again.</p>
-            </div>
-          )}
-          {search?.results && page && (
-            <div className="found">
-              <section aria-label="Pages found">
-                <p role="status">{search.results.length} {search.results.length === 1 ? "page" : "pages"} in {search.seconds?.toFixed(1)} seconds{search.role && `, for ${search.role}`}</p>
-                <ol className="pages">
-                  {search.results.map((r, i) => (
-                    <li key={r.url}>
-                      <button type="button" className="page" aria-pressed={r.url === page.url} onClick={() => { setPage(r); setSliceId(""); }}>
-                        <span className="page-place">{i + 1}</span>
-                        <span className="page-about">
-                          <strong>{r.title || r.url}</strong>
-                          <span>{new URL(r.url).hostname}</span>
-                          <span>{r.why}</span>
-                        </span>
+        <section className="section examples" aria-labelledby="examples">
+          <h2 id="examples">See what it does differently</h2>
+          <ul>
+            {EXAMPLES.map((x) => (
+              <li key={x.shows}>
+                <button type="button" className={`card example fill-${x.fill}`} aria-disabled={busy || undefined} onClick={() => ask(x.query, x.role)}>
+                  <strong>{x.shows}</strong>
+                  <span>{x.query}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <div ref={answer}>
+          {search && (
+            <div className="section answer">
+              <div className="asked">
+                <h2>{search.query}</h2>
+                <div className="row">
+                  <span>Ask it as</span>
+                  <div className="roles">
+                    {ROLES.map((r) => (
+                      <button key={r.label} type="button" className="role-button" aria-pressed={search.role === r.value} aria-disabled={busy || undefined} onClick={() => search.role !== r.value && ask(search.query, r.value)}>
+                        {r.label}
                       </button>
-                    </li>
-                  ))}
-                </ol>
-              </section>
-              <PageSlices key={`${search.id} ${page.url}`} page={page} query={search.query} onOpen={setSliceId} />
+                    ))}
+                  </div>
+                </div>
+              </div>
+              {busy && <Loading text="Searching the web and reading the pages. This usually takes 5 to 15 seconds." />}
+              {search.error && (
+                <Notice color="red">
+                  <p>{search.error}</p>
+                  <Button variant="white" onClick={() => run(search.query, search.role)}>Try again</Button>
+                </Notice>
+              )}
+              {search.results && !search.results.length && (
+                <div className="stack">
+                  <h3>No page answers this</h3>
+                  <p>Name the product, place or year you mean, then search again.</p>
+                </div>
+              )}
+              {search.results && page && (
+                <div className="found">
+                  <section aria-label="Pages found">
+                    <p role="status">{search.results.length} {search.results.length === 1 ? "page" : "pages"} in {search.seconds?.toFixed(1)} seconds{search.role && `, for ${search.role}`}</p>
+                    <ol className="pages">
+                      {search.results.map((r, i) => (
+                        <li key={r.url}>
+                          <button type="button" className="page" aria-pressed={r.url === page.url} onClick={() => setPage(r)}>
+                            <span className="page-place">{i + 1}</span>
+                            <span className="page-about">
+                              <strong>{r.title || r.url}</strong>
+                              <span>{new URL(r.url).hostname}</span>
+                              <span>{r.why}</span>
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ol>
+                  </section>
+                  <PageSlices key={`${search.id} ${page.url}`} page={page} query={search.query} />
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        <AgentCalls
-          query={search?.query ?? "Vercel Pro plan"}
-          role={search ? search.role : "finance"}
-          url={page?.url ?? "the url of a page that /find returned"}
-          sliceId={sliceId || "a slice_id that /inspect returned"}
-        />
+        <Score />
+        <Architecture />
+        <Console example={EXAMPLES[0]} />
       </main>
       <footer className="footer"><span>Made for Hack the Flame 2.0 by opus-magnum</span></footer>
     </>

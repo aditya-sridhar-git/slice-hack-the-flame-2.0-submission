@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { errorText, inspect, open } from "../lib/api";
+import { errorText, inspect, open, pageTokens } from "../lib/api";
 import type { Found, Opened, Outline } from "../lib/types";
 import { SliceText } from "./SliceText";
 import { Button, Loading, Notice } from "./ui";
@@ -14,12 +14,13 @@ const WARNING: Record<string, string> = {
 const day = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 /** One page, cut into slices, with the best one pulled out. Give it a new `key` for another page or question. */
-export function PageSlices({ page, query, onOpen }: { page: Found; query: string; onOpen: (sliceId: string) => void }) {
+export function PageSlices({ page, query }: { page: Found; query: string }) {
   const [outline, setOutline] = useState<Outline>();
   const [chosen, setChosen] = useState<string>();
   const [texts, setTexts] = useState<Record<string, Opened>>({});
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
+  const [whole, setWhole] = useState<number | null>(null);
   const id = useId();
 
   useEffect(() => {
@@ -30,6 +31,7 @@ export function PageSlices({ page, query, onOpen }: { page: Found; query: string
         if (!current) return;
         setOutline(o);
         setChosen(o.outline[0]?.slice_id);
+        pageTokens(page.url).then((n) => current && setWhole(n));
       },
       (e) => current && setError(errorText(e)),
     );
@@ -40,7 +42,6 @@ export function PageSlices({ page, query, onOpen }: { page: Found; query: string
 
   useEffect(() => {
     if (!chosen) return;
-    onOpen(chosen);
     if (texts[chosen]) return;
     let current = true;
     setError(undefined);
@@ -53,6 +54,7 @@ export function PageSlices({ page, query, onOpen }: { page: Found; query: string
     };
   }, [chosen, attempt]);
 
+  const size = outline?.outline.find((s) => s.slice_id === chosen)?.tokens;
   const warnings = outline?.warnings.filter((w) => w.code !== "other") ?? [];
   const failure = error && (
     <Notice color="red">
@@ -69,6 +71,12 @@ export function PageSlices({ page, query, onOpen }: { page: Found; query: string
       {warnings.map((w) => (
         <Notice key={w.code + w.detail}><p><strong>{WARNING[w.code] ?? "Take care with this page"}.</strong> {w.detail}</p></Notice>
       ))}
+      {whole && size && size < whole && (
+        <div className="saving">
+          <p>Your agent reads <strong>{size.toLocaleString("en")} tokens</strong> instead of the whole page's {whole.toLocaleString("en")}.</p>
+          <div className="saving-page" aria-hidden="true"><div className="saving-slice" style={{ width: `${(100 * size) / whole}%` }} /></div>
+        </div>
+      )}
       {!outline && (failure || <Loading text="Cutting the page into slices" rows={4} />)}
       {outline && !outline.outline.length && <p>There is no text to show from this page.</p>}
       {outline && outline.outline.length > 0 && (

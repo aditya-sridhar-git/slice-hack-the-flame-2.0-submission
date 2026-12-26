@@ -54,7 +54,7 @@ Open http://localhost:5173, or call the engine directly:
 
 ```sh
 curl -X POST http://127.0.0.1:8787/find -H "Content-Type: application/json" \
-  -d '{"contract": "agent-search/1", "query": "Vercel Pro plan", "role": "security"}'
+  -d '{"contract": "agent-search/1", "query": "Google Cloud Run production review", "role": "security"}'
 ```
 
 `role` is any job in plain words, or `null`. Run the tests with `uv run pytest -q`; they need no keys and no network.

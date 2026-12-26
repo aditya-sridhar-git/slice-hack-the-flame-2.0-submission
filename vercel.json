@@ -7,5 +7,5 @@
       "excludeFiles": "{src/**,dist/**,public/**,bench/**,docs/**,node_modules/**,engine/tests/**,.venv/**}"
     }
   },
-  "rewrites": [{ "source": "/(find|inspect|open|health)", "destination": "/api/index" }]
+  "rewrites": [{ "source": "/(find|inspect|open|size|health)", "destination": "/api/index" }]
 }

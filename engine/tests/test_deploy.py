@@ -86,3 +86,15 @@ def test_a_visitor_who_asks_too_often_is_told_to_wait(no_env_file, monkeypatch):
         other = ask("2.2.2.2")
     assert got[-2] == {"results": []} and got[-1]["error"]["code"] == "blocked" and "minute" in got[-1]["error"]["message"]
     assert other == {"results": []} and len(calls) == module.LIMITS["/find"] + 1
+
+
+def test_the_site_can_ask_how_long_a_page_it_read_is(no_env_file):
+    from engine.fetch import Fetched
+    from engine.service import build_doc
+    module = web()
+    url = "https://example.com/page"
+    doc = build_doc(Fetched(url, 200, "text/html", "<h1>Foxes</h1><p>The red fox lives almost everywhere in the north.</p>"))
+    module.engine.docs[module.engine._key(url, None)] = doc
+    with TestClient(module.app) as client:
+        assert client.post("/size", json={"url": url}).json() == {"tokens": sum(s.tokens for s in doc.slices)}
+        assert client.post("/size", json={"url": "https://example.com/unread"}).json() == {"tokens": None}

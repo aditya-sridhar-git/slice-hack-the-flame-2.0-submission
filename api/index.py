@@ -8,11 +8,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi import Request
+from pydantic import BaseModel
 
 from engine.api import build_engine, create_app, fail
 from engine.rank import _db
 
-LIMITS = {"/find": 10, "/inspect": 40, "/open": 60}  # Calls a minute for one visitor.
+LIMITS = {"/find": 10, "/inspect": 40, "/open": 60, "/size": 60}  # Calls a minute for one visitor.
 
 engine = build_engine()
 app = create_app(engine, wait=False)
@@ -34,6 +35,17 @@ async def limit(request: Request, call_next):
             return fail("blocked", "Too many requests from your address. Wait a minute and try again.")
         times.append(now)
     return await call_next(request)
+
+
+class Page(BaseModel):
+    url: str
+
+
+@app.post("/size")
+async def size(page: Page) -> dict:
+    """How long a whole page is, so the site can compare it with the slice. Only looks at pages already read."""
+    doc = engine.docs.get(engine._key(page.url, None))
+    return {"tokens": sum(s.tokens for s in doc.slices) if doc else None}
 
 
 @app.get("/health")
