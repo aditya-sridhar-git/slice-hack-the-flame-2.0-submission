@@ -15,16 +15,17 @@ from urllib.parse import urljoin, urlsplit
 
 from .clean import Block, Cleaned, clean_html, is_live_instruction, looks_like_instruction, split_sentences, squash
 from .contracts import Account, EngineError, FindRequest, InspectRequest, OpenRequest, add_warning, clip
-from .facts import Fact, about_version, birthplace, born_in, names_subject, one_version, product_of, reputable, same_edition, same_page_of, series_asked
+from .facts import Fact, about_version, birthplace, born_in, names_subject, one_version, pages_for_version, product_of, reputable, same_edition, same_page_of, series_asked
 from .fetch import Fetched, Fetcher
 from .llm import Gemini, LLMUnavailable
-from .rank import keyword_rank, merge, named_tables, rows_asked, subject_table, subject_tables, terms, vector_rank
 from .needs import TOLD_BY_OTHERS, Need, by_facts, candidates, guess, is_maker, job_of, maker_hosts, names_a_product, other_edition, siblings, source_worth, standard_needs
+from .rank import keyword_rank, merge, named_tables, rows_asked, rows_explained, subject_table, subject_tables, terms, vector_rank
 from .roles import Roles, standing_page, subject, usual_for, with_figures
 from .caselaw import CaseLaw
+from .encyclopedia import Encyclopedia, people_named
 from .court import court_opinion
 from .filings import Filings, filing_title
-from .search import english_edition, event_article, is_preview, named_site, original_address, other_editions, page_behind, price_pages, own_site, missing_parts, same_owner, tidy, Hit, Tavily, canonical, parse_site_results, site_search_url
+from .search import english_edition, event_article, facts_pages, is_preview, named_site, original_address, other_editions, page_behind, price_pages, own_site, missing_parts, same_owner, tidy, Hit, Tavily, canonical, parse_site_results, site_search_url
 from .standards import Standards, cited
 from .slice import Slice, excerpt, focus, make_slices, tokens
 from .trust import written_date, OFFICIAL, outdated_notice, page_date, shingles, trust_score
@@ -114,6 +115,27 @@ def markdown_blocks(text: str) -> list[Block]:
     return [b for b in blocks if b.kind != "table" or len(b.rows) > 1]
 
 
+def address_to_cite(asked: str, reached: str) -> str:
+    """Where a page really is, after redirects on its own site, or to the same path on the site's new host. Any other host may be a login or an advert."""
+    a, b = urlsplit(asked), urlsplit(reached)
+    same_host = (a.hostname or "").removeprefix("www.") == (b.hostname or "").removeprefix("www.")
+    moved = len(a.path.strip("/")) > 0 and re.sub(r"(?:\.html?)?/?$", "", a.path) == re.sub(r"(?:\.html?)?/?$", "", b.path) and b.scheme == "https"
+    return reached if same_host or moved else asked
+
+
+def article_address(page: Fetched) -> str:
+    """The encyclopedia serves an article under every old or alternative name; its own link says which is the real one.
+
+    Not for other sites: a manual for an old version calls the newest version's page the main one, and that is another page; and a page
+    must never pass its text off as another site's."""
+    host = urlsplit(page.url).hostname or ""
+    if (m := re.search(r"<link\b[^>]*\brel=[\"']canonical[\"'][^>]*>", page.text)) and (h := re.search(r"\bhref=[\"']([^\"']+)", m[0])):
+        says = urlsplit(h[1])
+        if host.endswith(".wikipedia.org") and says.hostname == host:
+            return original_address(h[1])
+    return page.url
+
+
 def build_doc(page: Fetched) -> Doc:
     html = "html" in page.content_type or bool(re.match(r"\s*<(?:!doctype|html)", page.text[:300], re.I))
     if html:
@@ -149,7 +171,7 @@ def build_doc(page: Fetched) -> Doc:
             title = clip(re.sub(r"[_*\s]+", " ", " ".join(opening)).strip(), 220) if "json" not in page.content_type else urlsplit(page.url).path.rsplit("/", 1)[-1]
         cleaned = Cleaned(title, blocks, warnings, [], "\n".join(b.text for b in blocks))
         when = (written_date(opinion[1]) if opinion else None) or page_date("", cleaned)
-    doc = Doc(page.url, clip(cleaned.title, 200), make_slices(cleaned.blocks, cleaned.title), list(cleaned.warnings), when, cleaned)
+    doc = Doc(article_address(page) if html else page.url, clip(cleaned.title, 200), make_slices(cleaned.blocks, cleaned.title), list(cleaned.warnings), when, cleaned)
     if page.partial:
         add_warning(doc.warnings, "partial", "This page is very large; only the first part was read.")
     if page.status in (404, 410):
@@ -175,6 +197,7 @@ class Engine:
         self.fetcher, self.tavily, self.llm = fetcher, tavily, llm
         self.roles = Roles(llm)
         self.docs: OrderedDict[str, Doc] = OrderedDict()
+        self.encyclopedia = Encyclopedia(fetcher)
         self.indexes = [Filings(fetcher), CaseLaw(fetcher), Standards()]  # Public registers that find a named document directly.
         self.builds: OrderedDict[str, asyncio.Task] = OrderedDict()
         self.reading: OrderedDict[str, tuple[float, asyncio.Task]] = OrderedDict()  # Pages on their way, shared by every call that wants them.
@@ -254,6 +277,8 @@ class Engine:
                 raise failure
         doc.made = time.monotonic()
         self.docs[key] = doc
+        if doc.url != url and (urlsplit(doc.url).hostname or "").endswith(".wikipedia.org"):
+            self.docs[self._key(doc.url, account)] = doc  # find gives out this address, so the next call asks for it.
         while len(self.docs) > 400:
             self.docs.popitem(last=False)
         return doc
@@ -351,6 +376,17 @@ class Engine:
                 log.warning("index lookup failed: %s", type(e).__name__)
                 return []
 
+        async def about_it(names: list[str] | None = None) -> Hit | None:
+            try:
+                return await (self.encyclopedia.find(req.query, 4) if names is None else self.encyclopedia.first_of(names, 3))
+            except Exception as e:
+                log.warning("article lookup failed: %s", type(e).__name__)
+                return None
+
+        # These need no model, so they start at once; a search that waits for one is the first to be cut off when time runs short.
+        named_by_query = named_site(req.query) if not (req.role or req.source) else None
+        early = asyncio.create_task(search(req.query, named_by_query)) if named_by_query else None
+        thing = asyncio.create_task(about_it()) if not (req.role or req.source or req.account) else None
         checks = standard_needs(req.role) if names_a_product(req.query) else ()
         # Asked by someone with a common job, "Acme launch review" is about Acme and what that job checks: the other words would only find reviews.
         first, named = asyncio.create_task(search(f"{subject(req.query)} {job_of(req.role).search}" if checks and not req.source else req.query)), [asyncio.create_task(lookup(i)) for i in self.indexes if not req.source]
@@ -374,6 +410,9 @@ class Engine:
         if not req.role and not req.source:
             seen = await first
             needs, extra = corrected or await self.roles.resolve(req.query, [clip(f"- {h.title} ({urlsplit(h.url).hostname}): {h.snippet}", 420) for h in seen[:8] if not looks_like_instruction(h.snippet)])
+        if thing and Fact(req.query).kind == "birth" and (names := people_named(req.query, needs, extra)):
+            thing.cancel()  # The model worked out who is meant; that person has an article under one name or another.
+            thing = asyncio.create_task(about_it(names))
         plain = " ".join(terms(req.query)[:6])
         # A site's own search is free and literal, so also try the bare words and the role itself.
         more = [f"{plain} {req.role}", plain, *(f"{plain} {w}" for w in terms(req.role)[:6])] if req.source and req.role else [plain] if req.source and plain != req.query.lower() else []
@@ -397,12 +436,14 @@ class Engine:
             asks = [*(search(q, None if TOLD_BY_OTHERS.search(n.fact) else sites) for n, q in zip(facts, extra)), *(search(q) for q in more)]
         else:
             asks = [*(search(q) for q in [*extra, *more, *([history] if history else [])]), *([search(q, own) for q in own_searches] if own else []),
-                    *([search(f"{subject(req.query)} {'quotas limits' if w == 'limits' else w}", manual_site) for w in usual_for(req.role)[1][:1] if w != "pricing"] if own else []), *([search((extra or [req.query])[0], original_site)] if original_site else []),
+                    *([search(f"{subject(req.query)} {'quotas limits' if w == 'limits' else w}", manual_site) for w in usual_for(req.role)[1][:1] if w != "pricing"] if own else []), *([search(extra[0] if extra else req.query, original_site)] if original_site and (extra or not early) else []),
                     # General knowledge: the encyclopedia is often missing from a web search.
                     *([search(req.query, "en.wikipedia.org")] if general else []),
                     # The person behind a description has an article of their own.
                     *([search(extra[0], "en.wikipedia.org")] if extra and not (req.role or req.source or req.account) and Fact(req.query).kind == "birth" else [])]
         also = [asyncio.create_task(c) for c in asks]
+        if early:
+            also.append(early)
         if also:
             await asyncio.wait(also, timeout=max(1, left() - 9.5))
         lists = [found, *(t.result() for t in also if t.done())]
@@ -470,6 +511,20 @@ class Engine:
                 hits.setdefault(canonical(u), Hit(u))
                 base[canonical(u)] = max(base.get(canonical(u), 0), 0.2)
                 guessed.append(canonical(u))
+        for u, better in list(facts_pages([hits[k].url for k in sorted(hits, key=lambda k: -base[k])[:10]]).items())[:4] if not req.source else []:
+            k = canonical(better)
+            hits.setdefault(k, Hit(better, hits[canonical(u)].title if canonical(u) in hits else ""))
+            base[k] = max(base.get(k, 0), base.get(canonical(u), 0) + 0.01)
+            guessed.append(k)
+        for u in pages_for_version(req.query, [hits[k].url for k in sorted(hits, key=lambda k: -base[k])[:10]]) if not (req.role or req.source) else []:
+            hits.setdefault(canonical(u), Hit(u))
+            base[canonical(u)] = max(base.get(canonical(u), 0), max(base.values()) + 0.01)
+            guessed.append(canonical(u))
+        itself = await thing if thing else None
+        if itself:
+            hits.setdefault(canonical(itself.url), itself)
+            base[canonical(itself.url)] = max(base.get(canonical(itself.url), 0), 0.2)
+            guessed.append(canonical(itself.url))
         if general and (article := event_article(req.query)):  # A web search often lists pages about one team instead of the event itself.
             k = canonical(article)
             hits.setdefault(k, Hit(article))
@@ -586,6 +641,31 @@ class Engine:
             elif about and not town:
                 posts = [urljoin(docs[k].url, href).split("#")[0] for k in theirs_() for href, text, _ in docs[k].cleaned.links if len(text) < 80 and about_version(about, text, "") == 0 and re.search(r"\breleas", text, re.I)]
                 await more_pages(list(dict.fromkeys(posts))[:2])
+        prized: list[str] = []  # Pages on one prize that the foundation's other pages link to.
+        if original_site == "nobelprize.org" and not (req.role or req.source) and left() > 7:
+            field_ = re.search(r"\b(physics|chemistry|medicine|literature|peace|economic)", req.query, re.I)
+            votes: dict[str, int] = {}
+            shared: set[str] = set()  # With several winners the question decides, not the link.
+            for k in order[:10]:
+                if k in docs and docs[k].cleaned and re.match(r"https://www\.nobelprize\.org/(?:laureate|nomination|stories|prizes/themes)/", docs[k].url):
+                    for u in {m[0] for href, _, _ in docs[k].cleaned.links if (m := re.match(r"https://www\.nobelprize\.org/prizes/([\w-]+)/\d{4}/(?:[\w-]+/facts|summary)/", urljoin(docs[k].url, href))) and (not field_ or m[1].startswith(field_[1].lower()))}:
+                        votes[canonical(u)] = votes.get(canonical(u), 0) + 1
+                elif k in docs and docs[k].cleaned and (prize := re.match(r"https://www\.nobelprize\.org/prizes/[\w-]+/\d{4}/(?=summary/)", docs[k].url)):
+                    won = {u for href, _, _ in docs[k].cleaned.links if (u := next(iter(facts_pages([urljoin(docs[k].url, href)]).values()), urljoin(docs[k].url, href))).startswith(prize[0]) and u.endswith("/facts/")}
+                    if len(won) <= 3 and (not field_ or f"/{field_[1].lower()}" in prize[0]):
+                        votes |= {canonical(u): votes.get(canonical(u), 0) + 1 for u in won}
+                        shared |= {canonical(u) for u in won if len(won) > 1}
+            fresh = {k: asyncio.create_task(self.load(k, None, 2.5, outside_help=False)) for k in sorted(votes, key=lambda u: -votes[u])[:3] if k not in docs}
+            if fresh:
+                await asyncio.wait(fresh.values(), timeout=min(2.5, left() - 5.5))
+            for k, t in fresh.items():
+                if t.done() and not t.cancelled() and not t.exception():
+                    docs[k], hits[k], base[k] = t.result(), Hit(k, t.result().title), 0.3
+                    order.append(k)
+                    if k not in shared:
+                        prized.append(k)
+                else:
+                    t.cancel()
         site = lambda k: urlsplit(docs[k].url).hostname or ""
         maker = original_site or own_site(req.query, found) or ""  # Its own release list counts double.
         if not (req.role or req.source or corrected) and (right := series_asked(req.query, [t for k in order if k in docs and k not in unread for t in [docs[k].text] * (2 if maker and same_owner(site(k), maker) else 1)])) \
@@ -761,7 +841,7 @@ class Engine:
             titles: set[str] = set()
             alone = [k for k in final if (k in gives or theirs(k) and close[k] == 0 and k not in unread | slow) and close[k] < 2 and not ((t := f"{site(k).removeprefix('www.')}|{docs[k].title.lower()}") in titles or titles.add(t))]
             final = ([k for k in alone if not foreign(k)] or alone or final)[:3 if alone else None]
-        elif gives and fact.kind != "count":
+        elif gives and fact.kind not in ("count", "name", "maker"):
             # Many pages repeat a year; an official or reference work is the one to cite.
             other_language = lambda k: req.query.isascii() and site(k).endswith("wikipedia.org") and not re.match(r"(?:www\.|en\.)", site(k))
             listing = lambda k: bool(re.search(r"/page/\d+/?$", urlsplit(docs[k].url).path))  # One page of an archive, with a line on each of many people.
@@ -769,6 +849,18 @@ class Engine:
             # Who awarded the prize or runs the place states it first-hand.
             first_hand = lambda k: bool(original_site) and same_owner(site(k), original_site) and not listing(k)
             final.sort(key=lambda k: (k not in gives, bool(town) and not born_in(town, docs[k].text), not (first_hand(k) and (cite(k) or fact.kind == "event" and k in reasons)), not cite(k), k not in reasons, bool(urlsplit(docs[k].url).query)))
+        room = 2 if fact and fact.kind == "birth" else 0
+        if itself and (k := canonical(itself.url)) in gives and k not in final[:room + 1]:
+            final.remove(k)
+            final.insert(room, k)  # The article on the thing itself says whose name it bears; articles on the person often do not.
+        if (k := next((k for k in final if k in prized), None)) and k not in final[:3]:
+            final.remove(k)
+            final.insert(1, k)
+        for u, better in facts_pages([docs[k].url for k in final]).items():
+            k, there = canonical(better), next((n for n, x in enumerate(final) if docs[x].url == u), None)
+            if k in final and k not in unread | slow and there is not None and final.index(k) > there:
+                final.remove(k)
+                final.insert(there, k)
         if own and not listed and len(ranked) > 1 and re.match(r"(?:blog|news)\.", site(final[0])):
             # The maker's documentation states what holds today; a post on its blog states what held that day.
             manual = next((k for k in final[1:4] if k in reasons and k not in unread | slow and re.match(r"(?:docs?|developers?|support|help)\.", site(k)) and same_owner(site(k), site(final[0]))), None)
@@ -826,13 +918,11 @@ class Engine:
         if not (req.role or req.source) and final[0] not in unread | slow and (holds(final[0]) or final[0] in exact_keys and self._has_rows(req.query, docs[final[0]])):
             most = 1  # The table asked for, with the rows asked for, in the right document: other pages would only add text to read.
         # After a move to another host the page is cited where it is now. A different path there may be a sign-in or consent page, so then the address that was found is kept.
-        host_of = lambda u: (urlsplit(u).hostname or "").removeprefix("www.")
-        settled_at = lambda k: docs[k].url if not docs[k].walled and (host_of(docs[k].url) == host_of(hits[k].url) or len(urlsplit(docs[k].url).path) > 1 and urlsplit(docs[k].url).path.rstrip("/") == urlsplit(hits[k].url).path.rstrip("/")) else hits[k].url
         results = []
         for k in final[:most]:
             why = reasons.get(k) or self._why(req.query, docs[k], [pool[i] for i in best.get(k, [])[:1]], hits[k])
             notes = [x for x in trust[k][1]] + ([f"unofficial copy; cite the official text: {original[k]}"] if original[k] else [])
-            results.append({"url": tidy(settled_at(k)),
+            results.append({"url": tidy(hits[k].url if docs[k].walled else address_to_cite(hits[k].url, docs[k].url)),
                             "title": docs[k].title if docs[k].title and not docs[k].walled and k not in exact_keys else hits[k].title, "date": dates[k], "trust": trust[k][0],
                             "why": clip(clip(why, 110) + (f" ({'; '.join(notes)})" if notes else ""))})
         return {"results": results}
@@ -920,6 +1010,9 @@ class Engine:
                     picked = [picked[0], *(i for i in parts if i != picked[0]), *(i for i in picked[1:] if i not in parts)]
             if (role := re.search(r"the reader's role is ([^;]+);", need)) and not (wanted and chosen):
                 picked = with_figures(role[1], slices, picked or order[:3], order)
+                order = picked + [i for i in order if i not in set(picked)]
+            if sure and (told := rows_explained(req.query, [slices[i].content for i in sure], [(i, s.kind, s.content) for i, s in enumerate(slices)])) is not None:
+                picked = [*sure, told]
                 order = picked + [i for i in order if i not in set(picked)]
             bundle = (self._rows([slices[i] for i in sure], req.query) if sure else None) or self._bundle([slices[i] for i in picked], slices, BUNDLE_FOR_ROLE if "the reader's role is" in need else 0)
         if "the reader's role is" in need and 1 < len(slices) <= 3 and not any(s.user for s in slices) and sum(s.tokens for s in slices) <= BUNDLE_FOR_ROLE:

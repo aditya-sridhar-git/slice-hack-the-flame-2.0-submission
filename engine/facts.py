@@ -24,6 +24,10 @@ _EVENTS = [(re.compile(asked, re.I), found) for asked, found in (
     (r"\bdedicat(?:ed|ion)\b", r"\bdedicat(?:ed|ion)\b"),
     (r"\b(?:completed|completion)\b", r"\b(?:completed|completion)\b"))]
 _RELEASE = re.compile(r"\breleas\w*\b", re.I)
+_ASKS_NAME = re.compile(r"\bnamesake\b|\bnamed (?:after|for|in hono)|\borigin of (?:the |its )?name\b", re.I)
+_NAMED = re.compile(r"\b(?:re)?named\b[^.\n]{0,80}?\b(?:after|for|in hono(?:u)?r of)\b|\b(?:bears|carries|takes|took|derives|got) (?:his|her|its|their) name\b|\bnamesake\b|\bin honou?r of\b", re.I)
+_ASKS_MAKER = re.compile(r"\bwho (?:designed|built|invented|founded)\b|\b(?:original|chief|main|first) (?:designer|architect|engineer|inventor|founder|builder)\b|\bdesigned by whom\b", re.I)
+_MADE = re.compile(r"\b(?:designed|built|invented|founded|conceived|engineered)\b[^.\n]{0,60}?\bby\b|\b(?:designer|architect|inventor|founder|chief engineer)s?\b", re.I)
 _ASKS_ACCEPTED = re.compile(r"\b(?:papers?|submissions?|articles?) (?:were |was )?accepted\b|\baccepted (?:\w+ )?(?:papers?|submissions?|articles?)\b", re.I)
 _ACCEPTED = re.compile(r"\b\d{1,3}(?:,\d{3})+\b|\b\d{3,5}\b", re.I)
 
@@ -42,6 +46,10 @@ class Fact:
         elif _ASKS_WHEN.search(query) and (event := next((found for asked, found in _EVENTS if asked.search(query)), None)):
             self.kind = "event"
             self._event = re.compile(rf"(?<!after )(?<!before )(?<!since )(?<!until ){event}(?:[^.]|\.(?=\s?\d)){{0,90}}?{_YEAR}|{_YEAR}[^.\n]{{0,120}}?{event}", re.I)
+        elif _ASKS_NAME.search(query):
+            self.kind = "name"
+        elif _ASKS_MAKER.search(query):
+            self.kind = "maker"
 
     def __bool__(self) -> bool:
         return bool(self.kind)
@@ -53,6 +61,8 @@ class Fact:
             return any(_ASKS_ACCEPTED.search(s) and any(not re.fullmatch(r"(?:19|20)\d\d", n) for n in _ACCEPTED.findall(s)) for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", re.sub(r"\s+", " ", text)))
         if self.kind == "release":
             return states_date_of(self.version, text)
+        if self.kind in ("name", "maker"):
+            return bool((_NAMED if self.kind == "name" else _MADE).search(text))
         return bool(self._event and self._event.search(text))
 
     def _body(self, s) -> str:
@@ -146,19 +156,22 @@ def series_asked(query: str, texts: list[str], today: str | None = None) -> str 
     major = re.search(r"\b(\d+)\.x\b", query)
     votes: Counter = Counter()
     for text in texts:
-        first: dict[tuple[int, int], str] = {}
+        first: dict[tuple[int, int], tuple[bool, str]] = {}  # The line that says "released" counts before one that only mentions the version.
+        text = re.sub(r"(?<![\d.])((?:19|20)\d\d)[./](\d\d)[./](\d\d)(?![\d.]*\d)", r"\1-\2-\3", text)  # 2024.08.14 is a day, not a version.
         lines = [x for x in text.split("\n") if x.strip()]
         # "8.3.0" on one line and "Released: 23 Nov 2023" on the next belong together.
         lines = [f"{a} {b}" if len(versions(a)) == 1 and len(a) < 60 and not _ANY_DAY.search(a) and _ANY_DAY.search(b) and not versions(b) else a for a, b in zip(lines, [*lines[1:], ""])]
         for line in lines:
             days, named = _ANY_DAY.findall(line), versions(line)
-            if not days or len(named) != 1 or re.search(r"\d[.-]?(?:rc|beta|alpha|preview)|\b(?:rc|beta|alpha|preview)\d*\b", line, re.I):
+            if not days or len(named) != 1 or re.search(r"\d[.-]?(?:rc|beta|alpha|preview)|\b(?:rc|beta|alpha|preview|candidate)\d*\b", line, re.I):
                 continue
             part = [int(x) for x in named[0].split(".")]
             if (len(part) == 2 or part[2] == 0) and (not major or part[0] == int(major[1])) and (day := min(filter(None, map(_day, days)), default=None)):  # Beside the release, a row may give the end of support, which is later.
-                first.setdefault((part[0], part[1]), day)
-        out = sorted(v for v, day in first.items() if day <= limit)
-        days = sorted(date.fromisoformat(first[v]) for v in out)
+                said, v = bool(re.search(r"\breleased\b", line, re.I)), (part[0], part[1])
+                if v not in first or said and not first[v][0]:  # Otherwise the first line stands: later text may date something else.
+                    first[v] = (said, day)
+        out = sorted(v for v, (_, day) in first.items() if day <= limit)
+        days = sorted(date.fromisoformat(first[v][1]) for v in out)
         gaps = sorted((b - a).days for a, b in zip(days, days[1:]))
         if gaps and (date.fromisoformat(limit) - days[-1]).days > 2.5 * gaps[len(gaps) // 2] + 120:
             continue  # Nothing new for far longer than usual: the list was written long before the day that counts.
@@ -186,6 +199,18 @@ def same_edition(query: str, pages: list[tuple[str, str]]) -> set[int]:
         if len(found) == 1:
             groups.setdefault((host, ("/" + path).replace(f"/{found[0]}/", "/*/", 1), re.sub(r"[\W\d_]+", " ", title).strip().lower()), []).append((i, found[0]))
     return {i for g in groups.values() if any(v in said for _, v in g) for i, v in g if v not in said}
+
+
+def pages_for_version(query: str, urls: list[str], limit: int = 2) -> list[str]:
+    """The manual page for the version a question names, when a search only found it for other versions: /docs/13/types.html -> /docs/18/types.html."""
+    said = set(re.findall(r"(?<=[A-Za-z] )\d{1,3}(?:\.\d+){0,2}(?![\d.]*\d)", query))
+    if len(said) != 1:
+        return []
+    out: list[str] = []
+    for u in urls:
+        if m := re.search(r"/(?:docs?|documentation|manual|reference)/(?:[a-z]{2}/)?v?(\d{1,3}(?:\.\d+){0,2})(?=/[^/])", u):
+            out.append(u[:m.start(1)] + next(iter(said)) + u[m.end(1):])
+    return [u for u in dict.fromkeys(out) if u not in urls][:limit]
 
 
 def same_page_of(version: str, urls: list[str], limit: int = 4) -> list[str]:
