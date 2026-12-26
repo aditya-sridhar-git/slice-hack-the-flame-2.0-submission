@@ -127,6 +127,14 @@ def is_home(role: str | None, product: str, url: str, title: str) -> bool:
     return job is not None and re.search(rf"(?<![a-z])(?:{job.home})(?![a-z])", f"{last} | {title.lower()}") is not None
 
 
+def on_a_variant(product: str, url: str, title: str) -> bool:
+    """Whether a page's own title leaves the product out and names something else of it: "Encryption for Web Widgets - Acme Run", beside "Encryption for Acme Run"."""
+    words = [w for w in terms(product) if w not in _KIND and w not in owner_of(urlsplit(url).hostname or "")]
+    parts = re.split(r"\s[-|\u2013\u2014\u00b7]\s", title)
+    return bool(words) and len(parts) > 1 and not any(w in terms(parts[0]) for w in words) and any(w in terms(" ".join(parts[1:])) for w in words) \
+        and re.search(r"\b(?:for|of|in|with|on)\s+(?:the\s+)?[A-Z]", parts[0]) is not None
+
+
 def source_worth(role: str | None, product: str, url: str, title: str, by_maker: bool, told_by_others: bool = False) -> float:
     """How good a source a page is for a fact about a product, whatever it says. A promise stands in the maker's price list, limits page or manual;
     a post says what held on its day, a customer story sells, and a forum is written by anyone."""
@@ -140,7 +148,7 @@ def source_worth(role: str | None, product: str, url: str, title: str, by_maker:
     if DATED_POST.search(host) or DATED_POST.search(path):
         return 0.5
     if MANUAL.search(host) or MANUAL.search(path) or is_home(role, product, url, title):
-        return 1.4 if is_home(role, product, url, title) else 1.2
+        return (1.4 if is_home(role, product, url, title) else 1.2) * (0.7 if on_a_variant(product, url, title) else 1)
     return 0.6 if SALES_TALK.search(path) else 1.0
 
 
@@ -159,7 +167,9 @@ def maker_hosts(query: str, hits: list[Hit]) -> list[str]:
                 votes[owner_of(h)] += 3 if owner_of(h).split(".")[0] == word else 1
         if votes:
             owner = votes.most_common(1)[0][0]
-            return list(dict.fromkeys(h for h in hosts if same_owner(h, owner) and not DATED_POST.search(h)))[:4] or [owner]
+            # aws.com and docs.aws.amazon.com: a part of a larger company may live under both names.
+            under = [h for h in hosts if word in h.split(".")[:-2] and not same_owner(h, owner) and re.match(rf"(?:(?:docs?|developers?|support|help|www)\.)?{re.escape(word)}\.", h)]
+            return list(dict.fromkeys(h for h in [*under, *hosts] if (h in under or same_owner(h, owner)) and not DATED_POST.search(h)))[:4] or [owner]
     return []
 
 

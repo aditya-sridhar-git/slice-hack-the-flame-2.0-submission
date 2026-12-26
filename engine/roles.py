@@ -172,7 +172,10 @@ class Roles:
             while len(self.places) > 500:
                 self.places.pop(next(iter(self.places)))
         try:
-            return await asyncio.shield(self.places[name])
+            found = await asyncio.shield(self.places[name])
+            if not found.get("sites"):
+                self.places.pop(name, None)
+            return found
         except (LLMUnavailable, AttributeError, TypeError):
             self.places.pop(name, None)  # The next one to ask may be luckier.
             return {}

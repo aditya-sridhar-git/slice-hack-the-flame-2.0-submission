@@ -144,6 +144,7 @@ def original_address(url: str) -> str:
     url = re.sub(r"^(https://docs\.aws\.amazon\.com/.+)\.md$", r"\1.html", re.sub(r"^(https://(?:docs\.)?cloud\.google\.com/.+)\.md\.txt$", r"\1", url))
     # A registry is one page of tables; its text, XML and CSV files are copies of it for programs.
     url = re.sub(r"^(https?://www\.iana\.org/assignments/[^/?#]+)/[^/?#]+\.(?:txt|xml|xhtml|csv)$", r"\1", url)
+    url = re.sub(r"^(https://docs\.aws\.amazon\.com)/en_[a-z]{2}/", r"\1/", url)
     # "en.wikipedia.org/wiki/de:Name" leads to the German edition.
     url = re.sub(r"^https?://[a-z]{2,3}\.(?:m\.)?wikipedia\.org/wiki/([a-z]{2}):(?=[^_\s])", r"https://\1.wikipedia.org/wiki/", url)
     p = urlsplit(url)
@@ -194,6 +195,12 @@ def page_behind(url: str) -> str | None:
 
 
 _SOCIAL = re.compile(r"(?:^|\.)(?:instagram|facebook|tiktok|pinterest|quora|threads|snapchat|scribd|slideshare|answers|brainly|coursehero)\.(?:com|net|in)$|(?:^|\.)(?:pinterest\.[a-z.]+|x\.com|twitter\.com|vk\.com)$", re.I)
+
+
+def behind_the_scenes(url: str) -> bool:
+    """A page of the encyclopedia that is not an article: the talk about one, somebody's drafts, the history of its edits."""
+    p = urlsplit(url)
+    return (p.hostname or "").endswith("wikipedia.org") and bool(re.match(r"/wiki/(?:(?:User|Wikipedia|WP|File|Template|Help|Category|Draft|Module|MediaWiki|Portal|Book)(?:[_ ]talk)?|Talk|Special):[^_\s]", unquote(p.path), re.I))
 
 
 def poor_source(url: str, title: str = "") -> bool:

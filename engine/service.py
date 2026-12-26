@@ -19,13 +19,13 @@ from .facts import edition_wanted, Fact, about_version, birthplace, born_in, nam
 from .fetch import Fetched, Fetcher
 from .llm import Gemini, LLMUnavailable
 from .needs import TOLD_BY_OTHERS, Need, by_facts, candidates, guess, is_maker, job_of, maker_hosts, names_a_product, other_edition, siblings, source_worth, standard_needs
-from .rank import defines, keyword_rank, merge, named_tables, rows_asked, rows_explained, subject_table, subject_tables, terms, vector_rank
+from .rank import adds_what_is_missing, defines, made_for, keyword_rank, merge, named_tables, rows_asked, rows_explained, subject_table, subject_tables, terms, vector_rank
 from .roles import Roles, standing_page, subject, usual_for, with_figures
 from .caselaw import CaseLaw
 from .encyclopedia import Encyclopedia, people_named
 from .court import court_opinion
 from .filings import Filings, filing_title
-from .search import english_edition, event_article, facts_pages, is_preview, named_site, original_address, other_editions, owner_of, page_behind, poor_source, price_pages, own_site, missing_parts, same_owner, tidy, Hit, Tavily, canonical, parse_site_results, site_search_url
+from .search import behind_the_scenes, english_edition, event_article, facts_pages, is_preview, named_site, original_address, other_editions, owner_of, page_behind, poor_source, price_pages, own_site, missing_parts, same_owner, tidy, Hit, Tavily, canonical, parse_site_results, site_search_url
 from .standards import Standards, cited
 from .slice import Slice, excerpt, focus, make_slices, tokens
 from .trust import written_date, OFFICIAL, outdated_notice, page_date, shingles, trust_score
@@ -402,6 +402,8 @@ class Engine:
         if checks:
             # What a common job always checks needs no model to work out, only where the maker of the product says it.
             places = {} if req.source else await self.roles.whereabouts(req.query)
+            if not places.get("sites") and not req.source and left() > 13:  # Everything about the answer hangs on this, so it is worth a second try.
+                places = await self.roles.whereabouts(req.query, 3) or places
             sites, page = places.get("sites") or maker_hosts(req.query, await first), job_of(req.role).page
             known = [u for u in places.get(page, []) if page == "prices" or u.split("#")[0] not in {p.split("#")[0] for p in places.get("prices", [])}]
             facts = list(standard_needs(req.role, places.get("runs_code", True))) if sites or (req.source or not places) and re.search(r"[A-Z]", req.query) else []  # No answer at all is not "no such product".
@@ -471,6 +473,7 @@ class Engine:
                 base[k] = base.get(k, 0) + 1 / (8 + place) + (0.5 if hs is exact else 0)
         for h in leads:
             base[canonical(h.url)] = base.get(canonical(h.url), 0) + 0.12
+        searched = set(hits)  # Real pages, as opposed to addresses worked out below.
         guessed: list[str] = []
         for u in known:
             k = canonical(original_address(u))
@@ -570,6 +573,7 @@ class Engine:
         docs: dict[str, Doc] = {}
         unread: set[str] = set()  # Only known from a search snippet.
         slow: set[str] = set()  # Did not arrive in time; the reader may not be able to open it either.
+        pending: set[str] = set()  # Still on their way, though a search did find them.
         refused: set[str] = set()  # Asked for and not given, so there is nothing to read.
         for k, t in tasks.items():
             if t.done() and not t.cancelled() and not t.exception():
@@ -577,6 +581,8 @@ class Engine:
             else:
                 if t.done():
                     refused.add(k)
+                elif k in searched:
+                    pending.add(k)
                 t.cancel()
                 if t.done() and k not in exact_keys:
                     unread.add(k)  # Refused, not just slow.
@@ -611,7 +617,7 @@ class Engine:
             for k in order[:8]:
                 for href, text, _ in docs[k].cleaned.links if k in docs and docs[k].cleaned else []:
                     name, url = set(terms(text)), original_address(urljoin(docs[k].url, href)).split("#")[0]
-                    if len(name) >= 3 and name <= asked and same_owner(urlsplit(url).hostname or "", urlsplit(docs[k].url).hostname or "") and canonical(url) not in docs:
+                    if len(name) >= 3 and name <= asked and not behind_the_scenes(url) and same_owner(urlsplit(url).hostname or "", urlsplit(docs[k].url).hostname or "") and canonical(url) not in docs:
                         linked[url] = len(name)
             fresh = {canonical(u): (u, asyncio.create_task(self.load(u, None, 2.5, outside_help=False))) for u in sorted(linked, key=lambda u: -linked[u])[:3]}
             if fresh:
@@ -695,7 +701,7 @@ class Engine:
                 return await self.find(req, end, (swap(needs), [swap(x) for x in extra]))
         order = [k for k in order if not (k in translated and translated[k] in docs and translated[k] not in unread | slow)]
         order = [k for k in order if not (k in guessed and k in unread | slow and k in translated.values())]
-        order = [k for k in order if k in docs and not any(w["code"] == "not_found" for w in docs[k].warnings)]
+        order = [k for k in order if k in docs and not any(w["code"] == "not_found" for w in docs[k].warnings) and not behind_the_scenes(docs[k].url)]
         twin: set[tuple[str, str]] = set()  # /limits/ and /limits/index.md are one page.
         order = [k for k in order if not ((p := (site(k), re.sub(r"/index\.\w+$|/$", "", urlsplit(docs[k].url).path) + urlsplit(docs[k].url).query)) in twin or twin.add(p))]
         # A translated copy (/tw/lambda/pricing/, ?hl=es) of a page that is here too.
@@ -840,7 +846,12 @@ class Engine:
             theirs = lambda k: bool(publisher) and same_owner(site(k), publisher)
             close = {k: about_version(about, docs[k].title, docs[k].url) for k in final}
             foreign = lambda k: english_edition(docs[k].url) is not None and not re.match(r"/en\b", urlsplit(docs[k].url).path)
-            final.sort(key=lambda k: (k not in gives, close[k] == 2, not theirs(k), foreign(k), close[k]))
+            # The maker's own page on this very release, still on its way because it is slow today: its address says what it is, and it will be there when it is opened.
+            coming = {k for k in final if k in pending and theirs(k) and about_version(about, "", docs[k].url) == 0 and re.search(r"releas|announc|/news/|/blog|whats", docs[k].url, re.I)}
+            gives |= coming
+            # "/en/4.2/releases/4.2/" and not the copy of the same notes in the manual of a later version.
+            later = lambda k: any(re.sub(r"\.0$", "", v) != re.sub(r"\.0$", "", about) for v in re.findall(r"/v?(\d+\.\d+)(?=/)", docs[k].url))
+            final.sort(key=lambda k: (k not in gives, close[k] == 2, not theirs(k), foreign(k), close[k], later(k)))
             # One page per title: the same release notes are kept in the documentation of every later version.
             titles: set[str] = set()
             alone = [k for k in final if (k in gives or theirs(k) and close[k] == 0 and k not in unread | slow) and close[k] < 2 and not ((t := f"{site(k).removeprefix('www.')}|{docs[k].title.lower()}") in titles or titles.add(t))]
@@ -873,9 +884,10 @@ class Engine:
         if not (req.role or req.source) and re.search(r"\bfront matter\b|\bproceedings\b", req.query, re.I):
             # The volume itself, known by its cover and its chairs' message, and not an article about the conference.
             # A volume is a big file; one still on its way is known by its title.
+            late_volumes = {k for k in final if k in docs and k in guessed and k not in unread and not docs[k].cleaned.links and len(docs[k].text) < 1000}  # Not read in time, so all there is is its title.
             short = re.findall(r"\b[A-Z]{3,}\b", req.query)  # "ACL": another conference's volume is not the one asked for.
             named_in = lambda k: not short or any(re.search(rf"(?<![a-z]){a}(?![a-z])", f"{docs[k].title} {hits[k].title} {urlsplit(docs[k].url).path.rsplit('/', 1)[-1]}", re.I) for a in short)
-            volume = lambda k: k not in unread and named_in(k) and bool(re.search(r"\bproceedings of the\b|\bannual meeting of the\b", f"{docs[k].title} {hits[k].title} {hits[k].snippet} {docs[k].text[:4000]}", re.I)) and (k in slow and docs[k].url.lower().endswith(".pdf") or k not in slow and re.search(r"\bmessage from the\b.{0,30}\bchairs?\b", docs[k].text[:60000], re.I | re.S) is not None)
+            volume = lambda k: k not in unread and named_in(k) and bool(re.search(r"\bproceedings of the\b|\bannual meeting of the\b", f"{docs[k].title} {hits[k].title} {hits[k].snippet} {docs[k].text[:4000]}", re.I)) and (k in slow | late_volumes and docs[k].url.lower().endswith(".pdf") or k not in slow and re.search(r"\bmessage from the\b.{0,30}\bchairs?\b", docs[k].text[:60000], re.I | re.S) is not None)
             second = lambda k: bool(re.search(r"\bvolume (?:[2-9]|II+|two|three)\b", f"{docs[k].title} {docs[k].text[:1500]}", re.I))  # Side volumes come after the main one.
             year = lambda k: next((int(y) for y in re.findall(r"(?<!\d)20\d\d(?!\d)", f"{urlsplit(docs[k].url).path} {docs[k].title}")), 0)
             volumes = [k for k in final if volume(k)]
@@ -896,6 +908,12 @@ class Engine:
             named_there = lambda k: (owner_of(site(k)).split(".")[0]) in terms(req.query)
             final.sort(key=lambda k: k not in exact_keys[:1] and not named_there(k) and (poor_source(docs[k].url, docs[k].title)
                        or req.query.isascii() and (site(k).endswith(".wikipedia.org") and not re.match(r"(?:www|en|simple)\.", site(k)) or bool(facts) and english_edition(docs[k].url) is not None and not re.match(r"/en\b", urlsplit(docs[k].url).path))))
+        if req.role and not facts and not job_of(req.role):  # The page written for this reader's own situation, which a quick look at many pages can miss.
+            fit = {k: made_for(req.role, docs[k].text) for k in final if k not in unread | slow and (req.source or k in reasons)}
+            top = max(fit, key=fit.get, default=None)
+            if top and fit[top] >= 3 and fit.get(final[0], 0) <= fit[top] - 3 and sum(v == fit[top] for v in fit.values()) == 1:
+                final.remove(top)
+                final.insert(0, top)
         # Paid lists that copy each other go last, but stay listed.
         final.sort(key=lambda k: trust[k][0] < 0.4 and "earns from its links" in trust[k][1])
 
@@ -1007,6 +1025,9 @@ class Engine:
             if fact and best_ and not fact.states(slices[best_[0]].content) and (i := fact.passage(slices, order)) is not None:
                 picked = [i, *(j for j in picked if j != i)]  # The passage that states the fact asked for.
             order = picked + [i for i in order if i not in set(picked)]
+            if picked and not sure and not wanted and "the reader's role is" not in need and (more_ := adds_what_is_missing(req.query, [(s.title, "" if s.user else s.content) for s in slices], picked[:2], order)) is not None:
+                picked = [picked[0], more_, *(i for i in picked[1:] if i != more_)]
+                order = picked + [i for i in order if i not in set(picked)]
             # The entry that defines the setting the question names, and not a passage that only uses it.
             if not sure and not wanted and (told := defines(req.query, [("", "") if s.user else (s.title, s.content) for s in slices])) is not None:
                 picked = [told, *(i for i in picked if i != told)]
@@ -1029,7 +1050,7 @@ class Engine:
             if sure and (told := rows_explained(req.query, [slices[i].content for i in sure], [(i, s.kind, s.content) for i, s in enumerate(slices)])) is not None:
                 picked = [*sure, told]
                 order = picked + [i for i in order if i not in set(picked)]
-            bundle = (self._rows([slices[i] for i in sure], req.query) if sure else None) or self._bundle([slices[i] for i in picked], slices, BUNDLE_FOR_ROLE if "the reader's role is" in need else 0)
+            bundle = (self._rows([slices[i] for i in sure], req.query) if sure else None) or self._bundle([slices[i] for i in picked], slices, BUNDLE_FOR_ROLE if "the reader's role is" in need else 0, as_picked=bool(wanted and chosen))  # What a job checks first is read first.
         if "the reader's role is" in need and 1 < len(slices) <= 3 and not any(s.user for s in slices) and sum(s.tokens for s in slices) <= BUNDLE_FOR_ROLE:
             bundle = self._join(slices)  # A role comes with several questions, and a page this short answers them together.
         listing = 3 if bundle and "~" in bundle.slice_id else OUTLINE_MAX  # The rows asked for come first; the whole table is right below them.
@@ -1043,7 +1064,7 @@ class Engine:
         return {"outline": listed, "warnings": warnings}
 
     @classmethod
-    def _bundle(cls, picked: list[Slice], page: list[Slice] | None = None, room: int = 0) -> Slice | None:
+    def _bundle(cls, picked: list[Slice], page: list[Slice] | None = None, room: int = 0, as_picked: bool = False) -> Slice | None:
         """The best few passages under one ID, unchanged, for answers that are spread over a page."""
         chosen: list[Slice] = []
         for s in picked[:14 if room else 3]:
@@ -1059,7 +1080,8 @@ class Engine:
                 if s.kind == "section" and below and below[0].kind == "table" and below[0] not in chosen \
                         and (below[0].title + " > ").startswith(s.title + " > ") and sum(c.tokens for c in chosen) + below[0].tokens <= BUNDLE_WITH_TABLES:
                     chosen.append(below[0])
-            chosen.sort(key=lambda s: place[s.slice_id])  # "Additionally, ..." makes no sense before what it adds to.
+            if not as_picked:
+                chosen.sort(key=lambda s: place[s.slice_id])  # "Additionally, ..." makes no sense before what it adds to.
         return cls._join(chosen)
 
     @classmethod

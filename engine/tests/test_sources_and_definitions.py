@@ -50,3 +50,54 @@ def test_the_edition_before_the_newest_is_not_the_newest():
     assert edition_wanted("front matter of the edition before the most recent", "XYZ 2024 proceedings", [2026, 2025]) == 2024
     assert edition_wanted("XYZ 2023 proceedings", "", [2026, 2023]) == 2023
     assert edition_wanted("XYZ proceedings front matter", "", [2026, 2023]) is None
+
+
+def test_talk_pages_are_not_articles():
+    from engine.search import behind_the_scenes
+    assert behind_the_scenes("https://en.wikipedia.org/wiki/Talk:2004_Games_medal_table") and behind_the_scenes("https://en.wikipedia.org/wiki/User_talk:Ann")
+    assert not behind_the_scenes("https://en.wikipedia.org/wiki/2004_Games_medal_table") and not behind_the_scenes("https://en.wikipedia.org/wiki/Talk_radio")
+    assert not behind_the_scenes("https://en.wikipedia.org/wiki/Help:_A_Novel") and not behind_the_scenes("https://acme.com/wiki/Talk:Run")
+
+
+def test_rows_whose_figures_carry_a_unit_can_be_picked():
+    from engine.rank import rows_asked
+    table = "Widget types\n\n| Name | Storage Size | Range |\n| --- | --- | --- |\n| small | 2 bytes | up to 9 |\n| broad | 4 bytes | 6 decimal digits precision |\n| twin broad | 8 bytes | 15 decimal digits precision |\n| endless | variable | no limit |"
+    assert rows_asked("widget types storage size range broad twin broad", "Widget types", table)[-2:] == [1, 2]
+
+
+def test_a_passage_on_what_two_alike_ones_leave_out_joins_them():
+    from engine.rank import adds_what_is_missing
+    page = [("7.7 Proxies", "A proxy may change a message."), ("7.7 Proxies", "A proxy must not change the path."), ("15.3 Status 203", "The proxy changed it; later cache validation may be limited."), ("9 Other", "Nothing here.")]
+    assert adds_what_is_missing("proxy change cache validation", page, [0, 1], [0, 1, 2, 3]) == 2
+    assert adds_what_is_missing("proxy change cache validation", page, [0, 2], [0, 2, 1, 3]) is None  # Already two different sections.
+    assert adds_what_is_missing("proxy change message path", page, [0, 1], [0, 1, 2, 3]) is None
+
+
+def test_the_page_written_for_this_reader():
+    from engine.rank import made_for
+    assert made_for("flood rescue coordinator", "Our boats serve flood rescue teams.") == 3
+    assert made_for("flood rescue coordinator", "A coordinator is a person.") == 0
+
+
+def test_a_page_on_a_variant_gives_way_to_the_product_itself():
+    from engine.needs import on_a_variant, source_worth
+    of = lambda title: source_worth("security", "Acme Run", "https://docs.acme.com/run/x", title, True)
+    assert on_a_variant("Acme Run", "https://docs.acme.com/run/x", "Encryption for Web Widgets - Acme Run")
+    assert of("Encryption for Web Widgets - Acme Run") < of("Encryption for Acme Run - Acme Run")
+    assert not on_a_variant("Acme Run", "https://docs.acme.com/run/x", "Limits - Acme Run")
+
+
+async def test_a_role_answer_starts_with_what_the_job_checks_first():
+    from engine.service import Engine
+    from engine.slice import Slice
+    page = [Slice(str(i), "section", f"T{i}", f"T{i}\n\ntext {i}", 5, False) for i in range(3)]
+    assert Engine._bundle([page[2], page[0]], page, 1300, as_picked=True).slice_id == "2+0"
+    assert Engine._bundle([page[2], page[0]], page, 1300).slice_id == "0+2"
+
+
+def test_a_product_kept_under_two_names_is_found_under_both():
+    from engine.needs import maker_hosts
+    from engine.search import Hit
+    hits = [Hit("https://builder.gem.com/a"), Hit("https://docs.gem.bigco.com/run/security"), Hit("https://gem.someblog.net.example/x"), Hit("https://news.example.org/gem")]
+    found = maker_hosts("Gem Run review", hits)
+    assert "docs.gem.bigco.com" in found and "builder.gem.com" in found and "news.example.org" not in found

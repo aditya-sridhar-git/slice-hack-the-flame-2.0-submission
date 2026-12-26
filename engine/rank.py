@@ -206,6 +206,29 @@ def rows_explained(query: str, tables: list[str], page: list[tuple[int, str, str
     return best
 
 
+def adds_what_is_missing(query: str, passages: list[tuple[str, str]], first: list[int], ranked: list[int]) -> int | None:
+    """A passage with words of the question that none of the chosen ones has, when two chosen ones say much the same: the rule on "cache validation" beside two on proxies."""
+    if len(first) < 2 or passages[first[0]][0] != passages[first[1]][0]:
+        return None
+    has = lambda i: {_stem(w) for w in terms(" ".join(passages[i]))}
+    left = {_stem(w) for w in terms(query)} - set().union(*(has(i) for i in first))
+    if len(left) < 2:
+        return None
+    best = max((i for i in ranked[:6] if i not in first), key=lambda i: len(left & has(i)), default=None)
+    return best if best is not None and len(left & has(best)) >= 2 else None
+
+
+_OFFICE = set("local official officer manager coordinator planner director head lead owner chief senior junior assistant staff team member person someone who setting set up running run organising organizing organiser organizer large small big new first buyer specialist expert consultant worker planning".split())
+
+
+def made_for(role: str, text: str) -> int:
+    """How plainly a page speaks to a reader: the words of the role that say what it is about, "disaster relief" and not "coordinator", with more for two that stand together."""
+    line = [_stem(w) for w in re.findall(r"[a-z]+", role.lower())]
+    words = [w for w in line if w not in _OFFICE and w not in STOP and len(w) > 2]
+    body = f" {' '.join(_stem(w) for w in re.findall(r'[a-z]+', text.lower()))} "
+    return sum(f" {w} " in body for w in dict.fromkeys(words)) + sum(f" {a} {b} " in body for a, b in zip(line, line[1:]) if a in words and b in words)
+
+
 _IDENTIFIER = re.compile(r"(?<![\w./-])(?:--?[a-z][\w-]{2,}|[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+|[a-z]+[a-z0-9]*(?:[A-Z][a-z0-9]+)+)(?![\w/])")
 
 
@@ -241,7 +264,8 @@ def rows_asked(query: str, title: str, content: str) -> list[int]:
     asked = {_stem(w) for w in terms(query)} - {_stem(w) for w in terms(title)} - _FORM - {_stem(w) for w in terms(lines[top - 1])}
     asked = {w for w in asked if not w.isdigit() and not _WHEN.fullmatch(w)}
     cells = [[c.strip() for c in l.strip().strip("|").split("|")] for l in lines[top + 1:]]
-    figure = lambda c: bool(re.search(r"\d", c)) and not re.search(r"[a-z]{3}", c, re.I) and not re.fullmatch(r"(?:19|20)\d\d", c)  # A year is a column name.
+    # A year is a column name; "4 bytes" and "15 decimal digits precision" are figures with their unit.
+    figure = lambda c: bool(re.search(r"\d", c)) and (not re.search(r"[a-z]{3}", c, re.I) or bool(re.fullmatch(r"[~+\u2212-]?\d[\d,.]*(?: [a-z]+){1,3}", c))) and not re.fullmatch(r"(?:19|20)\d\d", c)
     names, data = [], []
     for row in cells:
         label = next((c for c in row if re.search(r"[a-z]{2}", c, re.I)), "")
