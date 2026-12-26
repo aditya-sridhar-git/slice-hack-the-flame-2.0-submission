@@ -1,4 +1,10 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-export default defineConfig({ plugins: [react()] });
+const engine = "http://127.0.0.1:8787";
+
+export default defineConfig({
+  plugins: [react()],
+  // On Vercel the same paths go to api/index.py (see vercel.json).
+  server: { proxy: { "/find": engine, "/inspect": engine, "/open": engine, "/health": engine } },
+});

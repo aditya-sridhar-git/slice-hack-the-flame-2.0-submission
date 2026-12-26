@@ -3,6 +3,7 @@
 The index lives in memory for one request, so other questions and signed-in pages cannot leak in."""
 from __future__ import annotations
 
+import math
 import re
 import sqlite3
 import struct
@@ -16,11 +17,12 @@ def terms(text: str) -> list[str]:
     return list(dict.fromkeys(w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOP and (len(w) > 1 or w.isdigit())))
 
 
-def _db() -> sqlite3.Connection:
+def _db(vectors: bool = False) -> sqlite3.Connection:
     db = sqlite3.connect(":memory:")
-    db.enable_load_extension(True)
-    sqlite_vec.load(db)
-    db.enable_load_extension(False)
+    if vectors:
+        db.enable_load_extension(True)
+        sqlite_vec.load(db)
+        db.enable_load_extension(False)
     return db
 
 
@@ -254,7 +256,11 @@ def vector_rank(query: list[float], vectors: dict[int, list[float]]) -> list[int
     if not vectors:
         return []
     pack = lambda v: struct.pack(f"{len(v)}f", *v)
-    db = _db()
+    try:
+        db = _db(vectors=True)
+    except (AttributeError, sqlite3.Error):  # Some hosts build Python without SQLite extensions. A page has few enough slices to compare one by one.
+        near = lambda v: sum(a * b for a, b in zip(query, v)) / (math.hypot(*query) * math.hypot(*v) or 1)
+        return sorted(vectors, key=lambda i: -near(vectors[i]))
     try:
         db.execute(f"create virtual table v using vec0(embedding float[{len(query)}] distance_metric=cosine)")
         db.executemany("insert into v(rowid, embedding) values (?,?)", [(i, pack(v)) for i, v in vectors.items()])

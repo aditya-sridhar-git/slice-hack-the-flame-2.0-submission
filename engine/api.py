@@ -29,7 +29,8 @@ log = logging.getLogger("engine.api")
 
 
 def build_engine(workers: Executor | None = None) -> Engine:
-    env = {k.strip(): (v or "").strip() for k, v in dotenv_values(ROOT / ".env").items()}
+    file = ROOT / ".env"  # A host such as Vercel has no such file and sets environment variables instead.
+    env = {k.strip(): (v or "").strip() for k, v in (dotenv_values(file) if file.exists() else os.environ).items()}
     keys = [v for k, v in env.items() if k.startswith("GEMINI_API_KEY")]
     models = [m.strip() for m in env.get("GEMINI_MODELS", "").split(",")]
     tavily = Tavily(env["TAVILY_API_KEY"]) if env.get("TAVILY_API_KEY") else None
@@ -40,14 +41,18 @@ def fail(code: str, message: str) -> JSONResponse:
     return JSONResponse({"error": {"code": code, "message": message[:300]}})
 
 
-def create_app(engine: Engine | None = None, trace_file: Path | None = None) -> FastAPI:
+def create_app(engine: Engine | None = None, trace_file: Path | None = None, wait: bool = True) -> FastAPI:
+    """`wait=False` takes questions while the engine still warms up, for a host that starts it when a visitor arrives."""
     engine = engine or build_engine()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        if isinstance(engine.llm, Gemini):  # The port opens after this, so the first call already knows the fast models.
-            await engine.prepare()
+        ready = asyncio.create_task(engine.prepare()) if isinstance(engine.llm, Gemini) else None
+        if ready and wait:  # The port opens after this, so the first call already knows the fast models.
+            await ready
         yield
+        if ready:
+            ready.cancel()
 
     app = FastAPI(title="Slice", lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"], allow_methods=["POST"], allow_headers=["content-type"])
