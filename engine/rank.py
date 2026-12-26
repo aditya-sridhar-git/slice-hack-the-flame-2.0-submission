@@ -187,6 +187,25 @@ def states_date_of(version: str, text: str) -> bool:
 _WHOLE = re.compile(r"\b(?:all|each|every|list|top|most|least|highest|lowest|largest|smallest|biggest|how many (?:countries|nations|teams|states|companies)|compare\w*|rank(?:ed|ing)?|total number)\b", re.I)
 
 
+def rows_explained(query: str, tables: list[str], page: list[tuple[int, str, str]]) -> int | None:
+    """The passage that gives figures for two or more of the rows a question names, beside the table itself.
+
+    A table of types may say "8 bytes, 15 digits" and leave the range to the text below it."""
+    said = f" {' '.join(re.findall(r'[a-z0-9]+', query.lower()))} "
+    names = {" ".join(re.findall(r"[a-z0-9]+", line.strip("| ").split("|")[0].lower())) for t in tables for line in t.split("\n") if line.startswith("|")}
+    asked = [n for n in names if len(n) >= 4 and f" {n} " in said]
+    best, most = None, (1, 0)
+    for i, kind, text in page:
+        if kind == "table" or len(asked) < 2:
+            continue
+        figures = [s for s in re.split(r"(?<=[.!?])\s+|\n+", text) if re.search(r"\d", s)]
+        held = [n for n in asked if any(re.search(rf"\b{re.escape(n)}\b", s, re.I) for s in figures)]
+        score = (len(held), sum(any(re.search(rf"\b{re.escape(n)}\b", s, re.I) for n in held) for s in figures))
+        if len(held) >= 2 and score > most:
+            best, most = i, score
+    return best
+
+
 def rows_asked(query: str, title: str, content: str) -> list[int]:
     """The lines of a table that the question names, by their number below the column names. Empty when that is not clear.
 

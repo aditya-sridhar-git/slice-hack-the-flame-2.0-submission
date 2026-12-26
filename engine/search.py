@@ -84,12 +84,30 @@ def named_site(query: str) -> str | None:
     """The website of the public body that the question itself names: a national agency, or the foundation behind a prize."""
     if re.search(r"\bNobel\b", query):
         return "nobelprize.org"
+    if m := re.search(r"(?<![@\w./-])(?:www\.)?((?:[a-z0-9-]+\.)+(?:org|com|net|dev|io|gov|edu))\b(?![\w/])", query):
+        return m[1]  # "ruby-lang.org announcement" says itself where to look.
     if m := re.search(r"\b((?:[A-Z][a-z]+ (?:and |of |the )*){1,4}(?:Service|Administration|Agency|Bureau|Survey))\b", query):
         initials = "".join(w[0] for w in m[1].split() if w[0].isupper()).lower()
         if len(initials) >= 3:
             return f"{initials}.gov"
     m = re.search(r"\b(NASA|NOAA|USGS|NIST|CDC|FDA|EPA|NIH)\b", query)
     return f"{m[1].lower()}.gov" if m else None
+
+
+def facts_pages(urls: list[str]) -> dict[str, str]:
+    """For the pages on a prize winner, the one that states birth, prize, year and reason together: /1901/gem/biographical/ -> /1901/gem/facts/.
+
+    A speech or press release belongs to the prize and not to one person; there the summary does the same."""
+    out: dict[str, str] = {}
+    for u in urls:
+        m = re.match(r"(https://www\.nobelprize\.org/prizes/[\w-]+/\d{4}/)([\w-]+)(?:/([\w-]+))?/?(?:[?#]|$)", u)  # Searches list addresses with and without the last slash.
+        if not m or m[3] == "facts" or m[2] == "summary":
+            continue
+        if not m[3] and re.search(r"speech|press|presentation|information|illustrated|announcement|video|perspectives", m[2]):
+            out[u] = m[1] + "summary/"
+        else:
+            out[u] = f"{m[1]}{m[2]}/facts/"
+    return out
 
 
 def price_pages(query: str, urls: list[str], owner: str) -> list[str]:
