@@ -62,38 +62,3 @@ async def test_a_failure_is_tried_again():
         with pytest.raises(EngineError):
             await e.load(U, outside_help=False)
     assert e.fetcher.calls == 2
-
-
-class Stalls(Slow):
-    """The first download never finishes; later ones are quick."""
-    async def get(self, url, seconds, account=None, is_wall=None):
-        self.seconds = 30 if self.calls == 0 else 0.05
-        return await super().get(url, seconds, account, is_wall)
-
-
-async def test_a_stalled_download_is_overtaken_by_a_second_one(monkeypatch):
-    monkeypatch.setattr("engine.service.STALL_SECONDS", 0.1)
-    e = slow(0); e.fetcher = Stalls(0)
-    assert "2 million" in (await e.load(U, seconds=2)).text and e.fetcher.calls == 2
-
-
-async def test_a_sign_in_is_never_sent_twice(monkeypatch):
-    monkeypatch.setattr("engine.service.STALL_SECONDS", 0.05)
-    e = slow(0.3)
-    await e.load(U, Account(login_url="https://a.example/login", username="ann", password="p"))
-    assert e.fetcher.calls == 1
-
-
-async def test_inspect_answers_in_time_after_a_slow_page_and_a_slow_gemini(monkeypatch):
-    from engine.contracts import InspectRequest
-    from .helpers import LONG, FakeLLM
-    monkeypatch.setattr("engine.service.INSPECT_SECONDS", 0.6)
-    asked = []
-
-    class LLM(FakeLLM):
-        async def json(self, prompt, schema, seconds):
-            asked.append(seconds)
-            return {"best": []}
-    e = engine({U: page("".join(f"<h2>Part {i}</h2><p>{LONG}</p>" for i in range(6)))}, llm=LLM())
-    assert (await e.inspect(InspectRequest(contract="agent-search/1", url=U, query="part")))["outline"]
-    assert asked and max(asked) <= 0.6

@@ -36,8 +36,6 @@ DOCUMENT = re.compile(r"\b(?:10-[KQ]|20-F|8-K|v\.|versus|RFC|PEP|proceedings|rel
 CHOICES = 18  # Passages Gemini chooses from when a page is inspected.
 BUNDLE_MAX, BUNDLE_WITH_TABLES = 700, 900  # tokens
 FIND_SECONDS = 16.5
-INSPECT_SECONDS = 17.5  # The benchmark allows 20.
-STALL_SECONDS = 4  # Some sites stop halfway through a download; a second try then usually works at once.
 READ_SECONDS = 25  # One download may take this long, however little time the call that started it has.
 WALL = re.compile(r"(?:sign|log)[ -]?in (?:to|or (?:register|sign up|create)|required)|(?:must|need to|have to|please) (?:be )?(?:sign|log)(?:ged|ed)?[ -]?in|login required|members? only|authentication required|subscribe to (?:continue|read)", re.I)
 
@@ -200,24 +198,6 @@ class Engine:
         who = hashlib.sha256(account.model_dump_json().encode()).hexdigest() if account else ""
         return f"{who}|{url.split('#')[0]}"
 
-    async def _fetch(self, url: str, account: Account | None, seconds: float) -> Fetched:
-        """Get a page, starting a second download beside the first if that one seems stuck. The first to finish wins."""
-        get = lambda s: asyncio.create_task(self.fetcher.get(url, s, account, is_login_wall))
-        tasks = {get(seconds)}
-        try:
-            done, _ = await asyncio.wait(tasks, timeout=STALL_SECONDS)
-            if not done and not account:  # Never sign in twice.
-                tasks.add(get(seconds - STALL_SECONDS))
-            waiting = set(tasks)
-            while True:
-                done, waiting = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
-                good = next((t for t in done if not t.exception()), None)
-                if good or not waiting:
-                    return (good or done.pop()).result()
-        finally:
-            for t in tasks:
-                t.cancel()
-
     async def _read(self, url: str, account: Account | None, seconds: float) -> tuple[int, Doc, bool]:
         """Download and parse a page once, even if the call that asked for it runs out of time.
 
@@ -225,7 +205,7 @@ class Engine:
         key = self._key(url, account)
 
         async def run() -> tuple[int, Doc, bool]:
-            page = await self._fetch(url, account, max(seconds, READ_SECONDS))
+            page = await self.fetcher.get(url, max(seconds, READ_SECONDS), account, is_login_wall)
             return page.status, await self._build(page), "<script" in page.text.lower()
 
         started, task = self.reading.get(key, (0.0, None))
@@ -549,7 +529,7 @@ class Engine:
         order.sort(key=lambda k: -total[k])
 
         cards, words, shown = [], set(terms(want)), {}
-        for n, k in enumerate(order[:40 if req.source else 12]):  # A site's own pages are short, so Gemini can judge all of them.
+        for n, k in enumerate(order[:20 if req.source else 12]):
             mine = best.get(k, [])
             # Beside the best passage, the best one for each thing the reader needs, so a complete page can be told from a partial one.
             for part in [p for p in re.split(r"[?;]", needs) if len(terms(p)) > 1][:3] if req.role else []:
@@ -612,8 +592,6 @@ class Engine:
     # ---- inspect and open --------------------------------------------------
 
     async def inspect(self, req: InspectRequest) -> dict:
-        end = time.monotonic() + INSPECT_SECONDS
-        left = lambda: end - time.monotonic()
         doc = await self.load(req.url, req.account, 11)
         slices, warnings = doc.slices, list(doc.warnings)
         # inspect is not told the reader's role, so recall it from the find that led here.
@@ -625,19 +603,16 @@ class Engine:
         where = {s.slice_id: i for i, s in enumerate(slices)}
         chosen = [where[x] for x in ids if x in where] if for_need == need and not sure else []
         # On a short page Gemini reads every passage anyway, so vectors would only use up the daily allowance.
-        scores = await self.rank_slices(need, slices, min(3.5, left() - 2), vectors=len(slices) > CHOICES and not sure and not chosen)
+        scores = await self.rank_slices(need, slices, 3.5, vectors=len(slices) > CHOICES and not sure and not chosen)
         order = sorted(range(len(slices)), key=lambda i: (-scores.get(i, 0), i))
         if len(slices) > 3 and req.query.strip():
             top = sorted(order[:CHOICES])  # In page order, so the page's own structure helps the choice.
-            picked = sure or chosen or ([top[i] for i in await self.roles.order_slices(need, [slices[i].content for i in top], max(0.3, min(6, left())))] if place < 1 else [])
+            picked = sure or chosen or ([top[i] for i in await self.roles.order_slices(need, [slices[i].content for i in top], 6)] if place < 1 else [])
             if not picked and place < 1 and len(slices) <= CHOICES:  # Gemini gave no order, so meaning has to come from vectors after all.
-                scores = await self.rank_slices(need, slices, min(3.5, left()))
+                scores = await self.rank_slices(need, slices, 3.5)
                 order = sorted(range(len(slices)), key=lambda i: (-scores.get(i, 0), i))
             if not picked:  # No opinion from the model: at least keep footnotes and link lists from going first.
                 order.sort(key=lambda i: bool(BACK_MATTER.search(slices[i].title)))
-                if place < 1:  # Offer the best few together: the top one may be a bare heading that repeats the question.
-                    # Text may come from anywhere on the page, a table only if it is the best passage itself.
-                    bundle = self._bundle([slices[i] for i in order if scores.get(i, 0) > 0 and (slices[i].kind != "table" or i == order[0])], slices, 4)
             # "When was it released" is usually answered in the first lines of an announcement.
             if picked and not sure and DATED.search(req.query) and 0 not in picked[:3] and slices[0].tokens <= 330 and ANY_DATE.search(slices[0].content):
                 picked = [picked[0], 0, *picked[1:]]
@@ -649,7 +624,7 @@ class Engine:
                 own.sort(key=lambda i: (not re.search(r"\d", slices[i].content.split("\n\n", 1)[-1]), slices[i].kind != "table", -scores.get(i, 0)))
                 picked.insert(1, own[0])
                 order = picked + [i for i in order if i not in set(picked)]
-            bundle = self._bundle([slices[i] for i in picked], slices) if picked else bundle
+            bundle = self._bundle([slices[i] for i in picked], slices)
         if len(slices) > OUTLINE_MAX:
             order = order[:OUTLINE_MAX]
             add_warning(warnings, "other", f"Showing the {OUTLINE_MAX} most relevant of {len(slices)} sections. Inspect again with another query to see others.")
@@ -660,10 +635,10 @@ class Engine:
         return {"outline": listed, "warnings": warnings}
 
     @classmethod
-    def _bundle(cls, picked: list[Slice], page: list[Slice] | None = None, count: int = 3) -> Slice | None:
+    def _bundle(cls, picked: list[Slice], page: list[Slice] | None = None) -> Slice | None:
         """The best few passages under one ID, unchanged, for answers that are spread over a page."""
         chosen: list[Slice] = []
-        for s in picked[:count]:
+        for s in picked[:3]:
             # Two parts of one long table, such as two countries' rows, may fill the larger size.
             most = BUNDLE_WITH_TABLES if s.kind == "table" and any(c.title == s.title for c in chosen) else BUNDLE_MAX
             if not chosen or sum(c.tokens for c in chosen) + s.tokens <= most:
@@ -703,7 +678,7 @@ class Engine:
     def _pick(cls, doc: Doc, slice_id: str) -> Slice | None:
         by_id = {s.slice_id: s for s in doc.slices}
         parts = slice_id.split("+")
-        if len(parts) > 8 or len(set(parts)) < len(parts) or any(p not in by_id for p in parts):
+        if len(parts) > 6 or len(set(parts)) < len(parts) or any(p not in by_id for p in parts):
             return None
         return by_id[parts[0]] if len(parts) == 1 else cls._join([by_id[p] for p in parts])
 

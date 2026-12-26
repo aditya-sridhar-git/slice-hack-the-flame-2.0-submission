@@ -7,7 +7,8 @@ Written 26 December 2026, evening. Branch: `aditya-40`.
 - We are building a search engine for AI agents for Hack the Flame 2.0. Theme: "Build a search engine for agents".
 - The engine works end to end. It answers three calls: `find` (which pages), `inspect` (which parts of a page), `open` (the exact text).
 - Best practice score so far: **25 of 40** (run 11), first on the practice board at that time.
-- The code on this branch is newer than run 11: it also has Aaryan's `aaryan-20` commit and the Gemini changes below. It has **not** had a practice run yet.
+- The code on this branch is newer than run 11: it also has the year fix for tables, the test-set filter and the Gemini changes below. It has **not** had a practice run yet.
+- Aaryan's commit 25bb993 on `aaryan-20` is **not** in this code. It was combined, then taken out again, because no practice run has shown whether it helps. Git still lists it as merged, so a plain `git merge aaryan-20` will not bring it back: use `git cherry-pick 25bb993`.
 - The one-time **final run has not been used**. Only start it when the whole team agrees.
 
 ## Rules we agreed
@@ -113,14 +114,12 @@ Pages and vectors are kept in memory only. Nothing is indexed ahead of time. The
 - **Pages:** the English edition of a translated page, the live article behind Wikipedia mirrors, and links named by the question's own words. Question-and-answer test sets are left out of the results.
 - **Fewer Gemini requests:** ranking also chooses the passage in the first page, and the question and passages share one embedding request. In a side-by-side test of 10 searches, 41 requests instead of 55.
 - **Slow models:** a backup request now goes to another model, never to the one that is already hanging.
-- **From `aaryan-20`:** a second download when a page stalls, a time limit on `inspect`, shorter rests after 503, waiting for a key that is back soon, the best four passages together when Gemini gives no order, 40 pages judged on a site search, and clearer wording for "the edition before".
 
 ## Do this next
 
-1. Test the ACL question with and without the "count back only if" wording in `resolve` (`roles.py`): it got worse in one test after the merge, cause unknown.
-2. Return fewer extra pages when the first one already answers the question.
-3. Use run 12.
-4. **Mind the reset time.** Daily Gemini limits come back at about 13:30 IST on the 27th. Do the final after that, with no heavy testing in between.
+1. Return fewer extra pages when the first one already answers the question.
+2. Use run 12.
+3. **Mind the reset time.** Daily Gemini limits come back at about 13:30 IST on the 27th. Do the final after that, with no heavy testing in between.
 
 Known weak spots for the hidden tasks:
 

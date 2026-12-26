@@ -72,24 +72,11 @@ async def test_slow_answer_is_overtaken_by_another_model():
     assert await g.json("p", {}, 5) == {"a": 1} and time.monotonic() - started < 1
 
 
-async def test_a_refused_key_rests_for_as_long_as_google_says():
+async def test_a_used_up_daily_allowance_is_left_alone_until_it_returns():
     daily = '{"quotaId": "EmbedContentRequestsPerDayPerProjectPerModel-FreeTier", "retryDelay": "83198s"}'
     g = gemini(lambda k, m: 200)
     g._bench(0, "m1", 429, daily); g._bench(1, "m1", 429, '{"quotaId": "RequestsPerMinute", "retryDelay": "12s"}')
     assert g.rest[(0, "m1")] - time.monotonic() > 83000 and 10 < g.rest[(1, "m1")] - time.monotonic() <= 13
-    g._bench(1, "m2", 429, "no details")
-    assert 40 < g.rest[(1, "m2")] - time.monotonic() <= 45
-
-
-async def test_waits_for_a_key_that_is_back_in_time_and_gives_up_on_one_that_is_not():
-    g = gemini(lambda k, m: 200, keys=("one",), models=("m1",))
-    g.rest[(0, "m1")] = time.monotonic() + 0.3
-    assert await g.json("p", {}, 3) == {"a": 1}
-    g.rest[(0, "m1")] = time.monotonic() + 60
-    started = time.monotonic()
-    with pytest.raises(LLMUnavailable):
-        await g.json("p", {}, 3)
-    assert time.monotonic() - started < 0.5
 
 
 async def test_a_hanging_model_is_backed_up_by_another_model_and_then_tried_last():
