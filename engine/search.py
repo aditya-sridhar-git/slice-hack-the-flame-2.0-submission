@@ -52,10 +52,10 @@ class Tavily:
     def __init__(self, key: str, client: httpx.AsyncClient | None = None):
         self.key, self.client = key, client or httpx.AsyncClient()
 
-    async def search(self, query: str, max_age_days: int | None, seconds: float, domain: str | None = None) -> list[Hit]:
+    async def search(self, query: str, max_age_days: int | None, seconds: float, domain: str | list[str] | None = None) -> list[Hit]:
         body: dict = {"query": query[:390], "max_results": 10, "include_published_date": True}
         if domain:
-            body["include_domains"] = [domain]
+            body["include_domains"] = [domain] if isinstance(domain, str) else domain
         if max_age_days:
             body["start_date"] = (date.today() - timedelta(days=max_age_days)).isoformat()
         r = await self.client.post(TAVILY + "search", headers={"Authorization": f"Bearer {self.key}"}, json=body, timeout=seconds)
@@ -69,14 +69,22 @@ class Tavily:
         return results[0].get("raw_content") or "" if results else ""
 
 
+_REGISTRY = {"co", "com", "org", "net", "gov", "govt", "gob", "gouv", "go", "ac", "edu", "or", "ne", "nic", "mil", "sch", "ltd", "plc", "nhs"}  # Names under a country's ending that belong to nobody in particular.
+
+
+def owner_of(host: str) -> str:
+    """The part of a host name that somebody owns: docs.fly.io -> fly.io, www.acme.co.uk -> acme.co.uk."""
+    parts = host.split(".")
+    return ".".join(parts[-(3 if len(parts) > 2 and len(parts[-1]) == 2 and parts[-2] in _REGISTRY else 2):])
+
+
 def own_site(query: str, hits: list[Hit]) -> str | None:
     """The website named after the subject of the query, if the search found one: cloudflare.com for "Cloudflare Workers"."""
     words = {w for w in re.findall(r"[a-z0-9-]{4,}", query.lower())}
     for h in hits:
-        parts = (urlsplit(h.url).hostname or "").split(".")
-        keep = 3 if len(parts) > 2 and len(parts[-1]) == 2 and len(parts[-2]) <= 3 else 2
-        if len(parts) >= keep and parts[-keep] in words:
-            return ".".join(parts[-keep:])
+        owner = owner_of(urlsplit(h.url).hostname or "")
+        if "." in owner and owner.split(".")[0] in words:
+            return owner
     return None
 
 
@@ -147,21 +155,30 @@ def event_article(query: str) -> str | None:
 
 
 def english_edition(url: str) -> str | None:
-    """The English address of a page that is served per language: docs.example.org/fr/setup -> docs.example.org/en/setup."""
+    """The English address of a page that is served per language: docs.example.org/fr/setup -> docs.example.org/en/setup, setup?hl=fr -> setup."""
     p = urlsplit(url)
+    if re.search(r"(?:^|&)hl=(?!en)", p.query):
+        return urlunsplit((p.scheme, p.netloc, p.path, re.sub(r"(?:^|&)hl=[^&]*", "", p.query).lstrip("&"), ""))
     m = _LANGUAGE.match(p.path)
     return urlunsplit((p.scheme, p.netloc, ("/en-us" if p.netloc.endswith("microsoft.com") else "/en") + p.path[m.end():], p.query, "")) if m else None
 
 
+def page_behind(url: str) -> str | None:
+    """The page itself, for the plain-text copy that many manuals keep beside it: docs.example.org/limits.md -> docs.example.org/limits. On a site for program code the file is the page."""
+    p = urlsplit(url)
+    if not p.path.lower().endswith(".md") or re.search(r"(?:^|\.)(?:github|githubusercontent|gitlab|bitbucket|codeberg|huggingface|sourceforge)\.|(?:^|\.)git\b", p.netloc.lower()) or re.search(r"/(?:blob|raw|tree|src)/", p.path):
+        return None
+    return urlunsplit((p.scheme, p.netloc, re.sub(r"(?<=/)index$", "", p.path[:-3], flags=re.I), "", ""))
+
+
 def same_owner(a: str, b: str) -> bool:
     """blog.acme.com and docs.acme.com belong together; a.co.uk and b.co.uk do not."""
-    def owner(host: str) -> str:
-        parts = host.split(".")
-        return ".".join(parts[-(3 if len(parts) > 2 and len(parts[-1]) == 2 and len(parts[-2]) <= 3 else 2):])
-    return owner(a) == owner(b)
+    return owner_of(a) == owner_of(b)
 
 
-PREVIEW = re.compile(r"(?:^|[.-])(?:preview|staging|stage|dev|test|beta|canary)\.", re.I)
+def is_preview(host: str) -> bool:
+    """A copy of a site that is still being worked on: preview.acme.com, docs-staging.acme.com. The ending does not count: go.dev is the real site of Go."""
+    return re.search(r"(?:^|[.-])(?:preview|staging|stage|dev|test|beta|canary)\.", host.rpartition(".")[0] + ".", re.I) is not None
 
 
 PART = re.compile(r"^(.*?(?:[_-]|/page/|[?&](?:page|p|part)=))(\d{1,2})(/?)$")

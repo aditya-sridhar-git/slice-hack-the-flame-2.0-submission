@@ -82,6 +82,22 @@ def excerpt(text: str, query_terms: set[str], size: int) -> str:
     return clip("\n".join(head + [body[i] for i in sorted(keep)]), size)
 
 
+def focus(text: str, query_terms: set[str], size: int) -> str:
+    """A passage cut down to its heading and the sentences nearest to the question, in their own order. Shown to a model that has to find a fact, never to the reader."""
+    if len(text) <= size or "| --- |" in text:
+        return excerpt(text, query_terms, size)
+    head, _, body = text.partition("\n\n")
+    parts = [s for line in body.split("\n") for s in split_sentences(line)]
+    hits = lambda s: len({w[:5] for w in re.findall(r"[a-z0-9]+", s.lower())} & {w[:5] for w in query_terms}) + 0.5 * bool(re.search(r"\d", s))
+    keep, used = [], len(head)
+    for i in sorted(range(len(parts)), key=lambda i: (-hits(parts[i]), i)):
+        if keep and used + len(parts[i]) > size:
+            break
+        keep.append(i)
+        used += len(parts[i]) + 1
+    return clip(head + ": " + " ".join(parts[i] if i - 1 in keep or not i else "... " + parts[i] for i in sorted(keep)), size + 200)
+
+
 def _caption(before: list[str]) -> str:
     """The name of an untitled table: the last short lines above it, such as "Consolidated Balance Sheets"."""
     lines = [l.strip() for l in "\n".join(before[-4:]).split("\n")][-4:]
