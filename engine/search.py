@@ -1,0 +1,184 @@
+"""Candidate links: a supplied site search, or Tavily for the open web."""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from datetime import date, timedelta
+from email.utils import parsedate_to_datetime
+from urllib.parse import parse_qsl, quote_plus, urlencode, urljoin, urlsplit, urlunsplit
+
+import httpx
+
+from selectolax.lexbor import LexborHTMLParser
+
+from .clean import main_content, squash
+from .fetch import Fetched
+
+TAVILY = "https://api.tavily.com/"
+
+
+@dataclass
+class Hit:
+    url: str
+    title: str = ""
+    snippet: str = ""
+    date: str | None = None
+
+
+def canonical(url: str) -> str:
+    p = urlsplit(url)
+    path = re.sub(r"/index\.(?:html?|md|php)$", "/", p.path or "/")
+    q = urlencode([(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if not re.match(r"utm_|fbclid|gclid|refe?r?(?:rer)?$", k)])
+    return urlunsplit((p.scheme, p.netloc.lower().rpartition("@")[2], path, q, ""))
+
+
+def iso_date(value) -> str | None:
+    if not value:
+        return None
+    s = str(value).strip()
+    if m := re.match(r"(\d{4})-(\d{2})-(\d{2})", s):
+        try:
+            return date(*map(int, m.groups())).isoformat()
+        except ValueError:
+            return None
+    try:
+        return parsedate_to_datetime(s).date().isoformat()
+    except (ValueError, TypeError):
+        return None
+
+
+class Tavily:
+    def __init__(self, key: str, client: httpx.AsyncClient | None = None):
+        self.key, self.client = key, client or httpx.AsyncClient()
+
+    async def search(self, query: str, max_age_days: int | None, seconds: float, domain: str | None = None) -> list[Hit]:
+        body: dict = {"query": query[:390], "max_results": 10, "include_published_date": True}
+        if domain:
+            body["include_domains"] = [domain]
+        if max_age_days:
+            body["start_date"] = (date.today() - timedelta(days=max_age_days)).isoformat()
+        r = await self.client.post(TAVILY + "search", headers={"Authorization": f"Bearer {self.key}"}, json=body, timeout=seconds)
+        r.raise_for_status()
+        return [Hit(x["url"], squash(x.get("title", "")), squash(x.get("content", "")), iso_date(x.get("published_date"))) for x in r.json().get("results", [])]
+
+    async def extract(self, url: str, seconds: float) -> str:
+        r = await self.client.post(TAVILY + "extract", headers={"Authorization": f"Bearer {self.key}"}, json={"urls": [url]}, timeout=seconds)
+        r.raise_for_status()
+        results = r.json().get("results", [])
+        return results[0].get("raw_content") or "" if results else ""
+
+
+def own_site(query: str, hits: list[Hit]) -> str | None:
+    """The website named after the subject of the query, if the search found one: cloudflare.com for "Cloudflare Workers"."""
+    words = {w for w in re.findall(r"[a-z0-9-]{4,}", query.lower())}
+    for h in hits:
+        parts = (urlsplit(h.url).hostname or "").split(".")
+        keep = 3 if len(parts) > 2 and len(parts[-1]) == 2 and len(parts[-2]) <= 3 else 2
+        if len(parts) >= keep and parts[-keep] in words:
+            return ".".join(parts[-keep:])
+    return None
+
+
+def tidy(url: str) -> str:
+    """The address to cite: no jump-to-section or tracking leftovers. Keeps "#/" and "#!" addresses, which some sites need."""
+    p = urlsplit(url)
+    query = "&".join(x for x in p.query.split("&") if x and not re.match(r"(?:utm_\w+|utm|gclid|fbclid|refe?r?(?:rer)?)=", x, re.I))
+    return urlunsplit((p.scheme, p.netloc, p.path, query, p.fragment if p.fragment[:1] in ("/", "!") else ""))
+
+
+def same_owner(a: str, b: str) -> bool:
+    """blog.acme.com and docs.acme.com belong together; a.co.uk and b.co.uk do not."""
+    def owner(host: str) -> str:
+        parts = host.split(".")
+        return ".".join(parts[-(3 if len(parts) > 2 and len(parts[-1]) == 2 and len(parts[-2]) <= 3 else 2):])
+    return owner(a) == owner(b)
+
+
+PREVIEW = re.compile(r"(?:^|[.-])(?:preview|staging|stage|dev|test|beta|canary)\.", re.I)
+
+
+PART = re.compile(r"^(.*?(?:[_-]|/page/|[?&](?:page|p|part)=))(\d{1,2})(/?)$")
+
+
+def missing_parts(urls: list[str], limit: int = 12) -> list[str]:
+    """When a search returns some numbered parts of one document (x_1, x_2, x_5), the parts it skipped."""
+    groups: dict[tuple[str, str], set[int]] = {}
+    for u in urls:
+        if m := PART.match(u):
+            groups.setdefault((m[1], m[3]), set()).add(int(m[2]))
+    out: list[str] = []
+    for (head, tail), seen in groups.items():
+        if len(seen) >= 2:
+            out += [f"{head}{n}{tail}" for n in range(1, min(max(seen) + 2, 21)) if n not in seen]
+    return out[:limit]
+
+
+def other_editions(urls: list[str], wanted: str, limit: int = 4) -> list[str]:
+    """The same address for the year that is wanted: conf.org/2026/program when the question is about 2025."""
+    years = set(re.findall(r"\b20\d\d\b", wanted))
+    out: list[str] = []
+    for u in urls:
+        there = re.findall(r"(?<!\d)20\d\d(?!\d)", u)
+        # One year only, and no month or day after it: dated article addresses do not have twins.
+        if len(there) != 1 or there[0] in years or re.search(there[0] + r"[-/]\d", u):
+            continue
+        out += [v for y in sorted(years) if (v := u.replace(there[0], y)) not in urls and v not in out]
+    return out[:limit]
+
+
+def site_search_url(template: str, query: str) -> str:
+    q = quote_plus(query)
+    for mark in ("{query}", "{q}", "{searchTerms}", "%s"):
+        if mark in template:
+            return template.replace(mark, q)
+    p = urlsplit(template)
+    pairs = parse_qsl(p.query, keep_blank_values=True)
+    empty = next((i for i, (k, v) in enumerate(pairs) if not v or k in ("q", "query", "s", "search")), None)
+    if empty is None:
+        pairs.append(("q", query))
+    else:
+        pairs[empty] = (pairs[empty][0], query)
+    return urlunsplit((p.scheme, p.netloc, p.path, urlencode(pairs), ""))
+
+
+def parse_site_results(page: Fetched) -> list[Hit]:
+    """Read a site's own search results, whether it answers in JSON or HTML."""
+    hits: list[Hit] = []
+    if "json" in page.content_type or page.text.lstrip()[:1] in "[{":
+        try:
+            data = json.loads(page.text)
+        except ValueError:
+            return []
+
+        def walk(node) -> None:
+            if isinstance(node, dict):
+                link = next((node[k] for k in ("url", "link", "href", "path") if isinstance(node.get(k), str)), None)
+                if link:
+                    pick = lambda *ks: next((str(node[k]) for k in ks if node.get(k)), "")
+                    hits.append(Hit(urljoin(page.url, link), squash(pick("title", "name", "heading")),
+                                    squash(re.sub(r"<[^>]+>", " ", pick("snippet", "summary", "description", "content", "excerpt", "text"))),
+                                    iso_date(pick("date", "updated", "modified", "published", "published_date", "updated_at"))))
+                for v in node.values():
+                    walk(v)
+            elif isinstance(node, list):
+                for v in node:
+                    walk(v)
+        walk(data)
+    else:
+        here = canonical(page.url)
+        tree = LexborHTMLParser(page.text)
+        root = main_content(tree)
+        for a in root.css("a[href]") if root else []:
+            url, text = urljoin(page.url, a.attributes.get("href") or ""), squash(a.text(deep=True, separator=" "))
+            if not text or not url.startswith("http") or canonical(url) == here or urlsplit(url).path == urlsplit(page.url).path and urlsplit(url).netloc == urlsplit(page.url).netloc \
+                    or re.search(r"/(?:log-?in|sign-?in|sign-?up|register|logout)\b", urlsplit(url).path):
+                continue
+            box = a.parent  # The list item or card around the link holds its date and summary.
+            while box is not None and box.parent is not None and box.tag not in ("li", "article", "tr") and len(box.parent.css("a[href]")) == 1:
+                box = box.parent
+            stamp = box.css_first("time[datetime]") if box is not None else None
+            around = squash(box.text(deep=True, separator=" ")) if box is not None and len(box.css("a[href]")) <= 2 else ""
+            hits.append(Hit(url, text, around[:500], iso_date(stamp.attributes.get("datetime")) if stamp else None))
+    seen: set[str] = set()
+    return [h for h in hits if not ((c := canonical(h.url)) in seen or seen.add(c))]

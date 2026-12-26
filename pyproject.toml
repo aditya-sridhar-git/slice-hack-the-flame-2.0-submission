@@ -1,0 +1,22 @@
+[project]
+name = "slice-engine"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "httpx",
+    "selectolax",
+    "sqlite-vec",
+    "python-dotenv",
+    "pypdfium2>=5.16.0",
+]
+[dependency-groups]
+dev = ["pytest","pytest-asyncio"]
+[tool.uv]
+package = false
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["engine/tests"]
+pythonpath = ["."]
