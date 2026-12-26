@@ -17,7 +17,7 @@ from .clean import Block, Cleaned, clean_html, is_live_instruction, looks_like_i
 from .contracts import Account, EngineError, FindRequest, InspectRequest, OpenRequest, add_warning, clip
 from .fetch import Fetched, Fetcher
 from .llm import Gemini, LLMUnavailable
-from .rank import keyword_rank, merge, named_tables, states_date_of, subject_table, terms, versions, vector_rank
+from .rank import flat_table, keyword_rank, merge, named_tables, states_date_of, subject_rows, subject_table, terms, versions, vector_rank, whole_table
 from .roles import Roles, subject, usual_for
 from .caselaw import CaseLaw
 from .court import court_opinion
@@ -29,14 +29,20 @@ from .trust import written_date, OFFICIAL, outdated_notice, page_date, shingles,
 log = logging.getLogger("engine")
 # Questions about something an organisation publishes, as opposed to a fact about a person or a building.
 PUBLISHED = re.compile(r"\b(?:official|releas\w*|versions?|editions?|proceedings|notes|announce\w*|documents?|reports?|standards?|laws?|codes?|rules?|guid\w+|specifications?|changelog|filings?|minutes|papers?|polic\w+|manual)\b", re.I)
-OUTLINE_MAX = 6  # Passages listed after the best one. The rest are one more inspect away.
-RESULTS_MAX = 5
+OUTLINE_MAX = 3  # Passages listed after the best one. The rest are one more inspect away.
+RESULTS_MAX = 3  # An agent reads every result, so each extra one costs it text.
+SITE_RESULTS_MAX = 5  # Within one site the pages are short.
 BACK_MATTER = re.compile(r"(?:^|> )(?:references|notes|footnotes|external links|see also|further reading|bibliography|sources|citations|edit links|table of contents|- \S+)\b[^>]*$", re.I)
 DATED = re.compile(r"\b(?:releas\w*|dates?|when|announc\w*|published|launch\w*|first|initial)\b", re.I)
 ANY_DATE = re.compile(r"\b(?:19|20)\d\d-\d\d-\d\d\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? (?:\d{1,2}(?:st|nd|rd|th)?,? )?(?:19|20)\d\d\b", re.I)
 DOCUMENT = re.compile(r"\b(?:10-[KQ]|20-F|8-K|v\.|versus|RFC|PEP|proceedings|release notes?|changelog|API|docs?|documentation)\b", re.I)  # Questions about one kind of document, not general knowledge.
+CASE = re.compile(r"\b[A-Z][\w.'&-]*\.? v\.? [A-Z]|\bIn re [A-Z]|\b\d+ (?:U\.S\.|F\.\dd|S\. ?Ct\.) \d+")
+TICKET = re.compile(r"/(?:issues?|pull|commit|cl|bugs?|tickets?)/")  # Work in progress, even on the publisher's own site.
+BY_PEOPLE = re.compile(r"\b(?:reddit|forums?|threads?|discussions?|opinions?|reviews?|experiences?|recommend\w*|people|users?)\b", re.I)
+CHOICES_LONG = 40  # In a court opinion the deciding sentence rarely repeats the words of the question.
 CHOICES = 18  # Passages Gemini chooses from when a page is inspected.
 BUNDLE_MAX, BUNDLE_WITH_TABLES = 700, 900  # tokens
+OPINION_MAX = 1000  # Three full paragraphs of a court opinion.
 FIND_SECONDS = 16.5
 INSPECT_SECONDS = 17.5  # The benchmark allows 20.
 STALL_SECONDS = 4  # Some sites stop halfway through a download; a second try then usually works at once.
@@ -240,13 +246,17 @@ class Engine:
             task = asyncio.create_task(run())
             task.add_done_callback(lambda t: t.cancelled() or t.exception())  # Nobody may be waiting for a failure any more.
             self.reading[key] = (time.monotonic(), task)
-            while len(self.reading) > 200:
-                self.reading.popitem(last=False)[1][1].cancel()
+            self.reading.move_to_end(key)
+            # Forget finished pages only: cancelling one on its way would fail the call that is waiting for it.
+            for old in [k for k, (_, t) in self.reading.items() if t.done()][:max(0, len(self.reading) - 200)]:
+                del self.reading[old]
         done, _ = await asyncio.wait({task}, timeout=seconds)
         if not done:
             raise EngineError("internal", "The page took too long to load.")
         if self.reading.get(key, (0, None))[1] is task:  # From here on the page cache holds it.
             del self.reading[key]
+        if task.cancelled():
+            raise EngineError("internal", "Reading the page was interrupted.")
         return task.result()
 
     async def load(self, url: str, account: Account | None = None, seconds: float = 8, outside_help: bool = True) -> Doc:
@@ -304,8 +314,8 @@ class Engine:
 
     async def _from_search(self, hit: Hit) -> Doc:
         """A page that refused us or was too slow, from the text that came with the search result."""
-        # Short enough to read right here, rather than waiting behind big filings for a worker.
-        doc = build_doc(Fetched(hit.url, 200, "text/markdown", hit.text))
+        # Short enough for a thread, rather than waiting behind big filings for a worker process.
+        doc = await asyncio.to_thread(build_doc, Fetched(hit.url, 200, "text/markdown", hit.text))
         doc.made = time.monotonic()
         doc.title, doc.date = hit.title or doc.title, doc.date or hit.date
         add_warning(doc.warnings, "partial", "Read through a text extraction service because the site blocked a direct visit; hidden text could not be checked.")
@@ -413,7 +423,7 @@ class Engine:
         # One slow search must not use up the time needed to read the pages.
         also = [asyncio.create_task(c) for c in [*(search(q) for q in [*extra, *more]), *([search(q, own) for q in own_searches] if own else []), *([search(extra[0], original_site)] if original_site else []),
                                                          # General knowledge: the encyclopedia is often missing from a web search.
-                                                         *([search(req.query, "en.wikipedia.org")] if general else [])]]
+                                                         *([search(whole_table(req.query), "en.wikipedia.org")] if general else [])]]
         if also:
             await asyncio.wait(also, timeout=max(1, left() - 9.5))
         lists = [found, *(t.result() for t in also if t.done())]
@@ -584,7 +594,7 @@ class Engine:
             site(o) != site(k) and prints[k] and prints[o] and len(prints[k] & prints[o]) > 0.25 * min(len(prints[k]), len(prints[o])) for o in order) for k in order}
         # Unofficial copies of an official text that is also in the results say so.
         original = {k: next((docs[o].url for o in order if o != k and copied[k] and OFFICIAL.search(site(o)) and not same_owner(site(o), site(k)) and prints[o] and len(prints[k] & prints[o]) > 0.4 * min(len(prints[k]), len(prints[o]))), None) for k in order}
-        trust = {k: trust_score(docs[k].url, docs[k].cleaned or Cleaned("", [], [], []), copied[k]) for k in order}
+        trust = await asyncio.to_thread(lambda: {k: trust_score(docs[k].url, docs[k].cleaned or Cleaned("", [], [], []), copied[k]) for k in order})
 
         row_in = {k: i for k in order if (i := self._subject_table(req.query, docs[k])) is not None} if general else {}
         owner: list[str] = []
@@ -626,20 +636,25 @@ class Engine:
         reasons = {order[i]: why for i, why in ranked}
         final = [order[i] for i, _ in ranked] + [k for k in order if k not in reasons]
         # An agent will read the first result, so it must be a page we could open; previews of a site come after the real one.
-        final.sort(key=lambda k: 1.5 * (k in unread) + (k in slow) + 2 * bool(PREVIEW.search(site(k) + ".")) + 4 * (k not in reasons))
+        # What visitors wrote comes after pages somebody stands behind, unless visitors' views are wanted.
+        posts = lambda k: not req.source and not BY_PEOPLE.search(req.query) and sum(s.tokens for s in docs[k].slices if s.user) > 0.5 * sum(s.tokens for s in docs[k].slices)
+        final.sort(key=lambda k: 1.5 * (k in unread) + (k in slow) + 2 * posts(k) + 2 * bool(PREVIEW.search(site(k) + ".")) + 4 * (k not in reasons))
+        published = lambda k: bool(original_site) and not TICKET.search(docs[k].url) and any(same_owner(h, original_site) for h in (site(k), urlsplit(hits[k].url).hostname or ""))
         # Asked for the official word, trackers and news about it come after the site that published it.
-        if original_site and re.search(r"\bofficial\b", req.query, re.I):
-            final.sort(key=lambda k: not (k in reasons and k not in unread | slow and (same_owner(site(k), original_site) or same_owner(urlsplit(hits[k].url).hostname or "", original_site))))
+        if original_site and re.search(r"\b(?:official|proceedings|announcement|release notes|front matter)\b", req.query, re.I):
+            final.sort(key=lambda k: not (k in reasons and k not in unread | slow and published(k)))
         # Asked when a version came out, a page that gives the day comes before one that only describes the version.
+        # The publisher's announcement counts even if Gemini did not list it.
+        announces = lambda k: published(k) and bool(re.search(r"releas", docs[k].title, re.I))
         about = next((v[0] for text in (*extra[:1], needs, req.query) if len(v := versions(text)) == 1), None) if not req.source else None
         if about and DATED.search(req.query):
             self.version[req.query] = about
             while len(self.version) > 2000:
                 self.version.popitem(last=False)
-            gives = {k for k in final if k in reasons and k not in unread | slow and states_date_of(about, docs[k].text)}
-            final.sort(key=lambda k: (k not in gives, not original_site or not any(same_owner(h, original_site) for h in (site(k), urlsplit(hits[k].url).hostname or ""))))
+            gives = {k for k in final if (k in reasons or announces(k)) and k not in unread | slow and states_date_of(about, docs[k].text)}
+            final.sort(key=lambda k: (k not in gives, not published(k)))
         # Asked for a table, a page whose table has the subject's row comes before pages about the subject.
-        final.sort(key=lambda k: not (k in row_in and k in reasons and k not in unread | slow))
+        final.sort(key=lambda k: not (k in row_in and k not in unread | slow))
         # When the question names one document and a public register has it, that document is the first result.
         final.sort(key=lambda k: k not in exact_keys[:1])
         # Paid lists that copy each other go last, but stay listed.
@@ -664,8 +679,14 @@ class Engine:
         while len(self.hints) > 2000:
             self.hints.popitem(last=False)
 
+        # When the first page was seen to state the answer, more pages only add text to read. Within one site, pages can contradict each other, so all are shown.
+        top = final[0]
+        settled = not req.source and not req.account and (top in reasons or top in row_in) and top not in unread | slow and not docs[top].walled and (
+            # Only an authority settles it: the publisher or the subject's own site where there is one, and never a forum post.
+            not (original_site and not published(top)) and not (own and not same_owner(site(top), own)) and not posts(top)) and (
+            bool(ranked and card is not None and card in shown and order[card] == top and numbers) or top in row_in or top in exact_keys[:1])
         results = []
-        for k in final[:RESULTS_MAX if len(ranked) >= 2 else 10]:
+        for k in final[:1 if settled else SITE_RESULTS_MAX if req.source and len(ranked) >= 2 else RESULTS_MAX if len(ranked) >= 2 else 10]:
             why = reasons.get(k) or self._why(req.query, docs[k], [pool[i] for i in best.get(k, [])[:1]], hits[k])
             notes = [x for x in trust[k][1]] + ([f"unofficial copy; cite the official text: {original[k]}"] if original[k] else [])
             results.append({"url": tidy(docs[k].url if urlsplit(docs[k].url).hostname == urlsplit(hits[k].url).hostname and not docs[k].walled else hits[k].url),
@@ -675,7 +696,9 @@ class Engine:
 
     @staticmethod
     def _subject_table(query: str, doc: Doc) -> int | None:
-        return subject_table(query, [(i, s.title, s.content) for i, s in enumerate(doc.slices) if s.kind == "table"], doc.title)
+        parts = [(i, s.title, s.content, s.kind) for i, s in enumerate(doc.slices)]
+        found = subject_table(query, [p[:3] for p in parts if p[3] == "table"], doc.title)
+        return found if found is not None else flat_table(query, [p[:3] for p in parts if p[3] != "table"], doc.title)
 
     @staticmethod
     def _why(query: str, doc: Doc, tops: list[Slice], hit: Hit) -> str:
@@ -706,15 +729,18 @@ class Engine:
         place, need = self.hints.get(f"{canonical(req.url)}|{req.query}", (0, req.query))
         # A statement or standings table asked for by name needs no second opinion, and Gemini requests are scarce.
         sure = named_tables(req.query, [(i, s.title, s.content) for i, s in enumerate(slices) if s.kind == "table"], doc.title) if "the reader's role is" not in need else []
+        if not sure and "the reader's role is" not in need and (flat := self._subject_table(req.query, doc)) is not None:
+            sure = [flat]
+        opinion = len(slices) > CHOICES and bool(CASE.search(req.query))
         for_need, ids = self.chosen.get(f"{canonical(req.url)}|{req.query}", ("", []))
         where = {s.slice_id: i for i, s in enumerate(slices)}
-        chosen = [where[x] for x in ids if x in where] if for_need == need and not sure and "the reader's role is" not in need else []  # A role has several questions: look at the whole page.
+        chosen = [where[x] for x in ids if x in where] if for_need == need and not sure and "the reader's role is" not in need and not opinion else []  # A role has several questions: look at the whole page.
         # On a short page Gemini reads every passage anyway, so vectors would only use up the daily allowance.
         scores = await self.rank_slices(need, slices, min(3.5, left() - 2), vectors=len(slices) > CHOICES and not sure and not chosen)
         order = sorted(range(len(slices)), key=lambda i: (-scores.get(i, 0), i))
         if len(slices) > 3 and req.query.strip():
-            top = sorted(order[:CHOICES])  # In page order, so the page's own structure helps the choice.
-            picked = sure or chosen or ([top[i] for i in await self.roles.order_slices(need, [slices[i].content for i in top], max(0.3, min(6, left())))] if place < 1 else [])
+            top = sorted(order[:CHOICES_LONG if opinion else CHOICES])  # In page order, so the page's own structure helps the choice.
+            picked = sure or chosen or ([top[i] for i in await self.roles.order_slices(need, [slices[i].content for i in top], max(0.3, min(6, left())), opinion)] if place < 1 else [])
             if not picked and place < 1 and len(slices) <= CHOICES:  # Gemini gave no order, so meaning has to come from vectors after all.
                 scores = await self.rank_slices(need, slices, min(3.5, left()))
                 order = sorted(range(len(slices)), key=lambda i: (-scores.get(i, 0), i))
@@ -739,7 +765,9 @@ class Engine:
                 own.sort(key=lambda i: (not re.search(r"\d", slices[i].content.split("\n\n", 1)[-1]), slices[i].kind != "table", -scores.get(i, 0)))
                 picked.insert(1, own[0])
                 order = picked + [i for i in order if i not in set(picked)]
-            bundle = self._bundle([slices[i] for i in picked], slices) if picked else bundle
+            bundle = self._bundle([slices[i] for i in picked], slices, room=OPINION_MAX if opinion else BUNDLE_MAX) if picked else bundle
+            if sure and (parts := [f for i in sure if (f := self._rows(slices[i], subject_rows(req.query, slices[i].title, slices[i].content, doc.title)))]):
+                bundle = self._join(parts) or parts[0]
         if len(slices) > OUTLINE_MAX:
             order = order[:OUTLINE_MAX]
             add_warning(warnings, "other", f"Showing the {OUTLINE_MAX} most relevant of {len(slices)} sections. Inspect again with another query to see others.")
@@ -750,12 +778,12 @@ class Engine:
         return {"outline": listed, "warnings": warnings}
 
     @classmethod
-    def _bundle(cls, picked: list[Slice], page: list[Slice] | None = None, count: int = 3) -> Slice | None:
+    def _bundle(cls, picked: list[Slice], page: list[Slice] | None = None, count: int = 3, room: int = BUNDLE_MAX) -> Slice | None:
         """The best few passages under one ID, unchanged, for answers that are spread over a page."""
         chosen: list[Slice] = []
         for s in picked[:count]:
             # Two parts of one long table, such as two countries' rows, may fill the larger size.
-            most = BUNDLE_WITH_TABLES if s.kind == "table" and any(c.title == s.title for c in chosen) else BUNDLE_MAX
+            most = BUNDLE_WITH_TABLES if s.kind == "table" and any(c.title == s.title for c in chosen) else room
             if not chosen or sum(c.tokens for c in chosen) + s.tokens <= most:
                 chosen.append(s)
         if page:
@@ -769,6 +797,19 @@ class Engine:
                     chosen.append(below[0])
             chosen.sort(key=lambda s: place[s.slice_id])  # "Additionally, ..." makes no sense before what it adds to.
         return cls._join(chosen)
+
+    @staticmethod
+    def _rows(s: Slice, rows: list[int]) -> Slice | None:
+        """A long table cut down to its column names and the rows asked about, each word for word. The ID says which rows."""
+        lines = s.content.split("\n")
+        top = next((n for n, l in enumerate(lines) if re.match(r"\|(?: --- \|)+", l)), None)
+        if top is None or not rows or min(rows) <= top or max(rows) >= len(lines) or len(lines) - top < 15 or len(rows) > 8:
+            return None
+        head = lines[:top + 1]
+        if len(lines) > top + 1 and not re.search(r"\d", re.sub(r"(?:19|20)\d\d", "", lines[top + 1])) and top + 1 not in rows:
+            head.append(lines[top + 1])  # Column names under a merged heading.
+        content = "\n".join([*head, *(lines[n] for n in rows)]) + f"\n\n[{len(lines) - top - 1 - len(rows)} other rows left out; open {s.slice_id} for the whole table]"
+        return Slice(f"{s.slice_id}~{'.'.join(map(str, rows))}", s.kind, s.title, content, tokens(content), s.user)
 
     @staticmethod
     def _join(chosen: list[Slice]) -> Slice | None:
@@ -793,6 +834,10 @@ class Engine:
     def _pick(cls, doc: Doc, slice_id: str) -> Slice | None:
         by_id = {s.slice_id: s for s in doc.slices}
         parts = slice_id.split("+")
+        for p in parts:
+            whole, _, rows = p.partition("~")
+            if whole in by_id and re.fullmatch(r"\d{1,4}(?:\.\d{1,4}){0,7}", rows) and (s := cls._rows(by_id[whole], [int(n) for n in rows.split(".")])):
+                by_id[p] = s
         if len(parts) > 8 or len(set(parts)) < len(parts) or any(p not in by_id for p in parts):
             return None
         return by_id[parts[0]] if len(parts) == 1 else cls._join([by_id[p] for p in parts])

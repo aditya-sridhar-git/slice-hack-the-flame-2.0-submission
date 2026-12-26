@@ -113,11 +113,62 @@ def named_tables(query: str, tables: list[tuple[int, str, str]], page: str = "")
     return [-i] + ([-more[2]] if more and more[3] - held else [])
 
 
+_CALLED = re.compile(r"\b(\w+)\s+(standings|rankings?|table|tally|leaderboard)\b", re.I)
+# "population by province and territory", but not "designed by" or "by the".
+_BY = re.compile(r"\b(?!\w+(?:ed|en|wn)\b)([a-z]\w{2,})\s+by\s+(?!the\b|an?\b)([a-z]\w+)(?:\s+(?:and|or)\s+[a-z]\w+)?\b")
+
+
+def called_table(query: str) -> re.Match | None:
+    """The words with which a question names a table that lists many subjects."""
+    return _CALLED.search(query) or _BY.search(query)
+
+
+def whole_table(query: str) -> str:
+    """The question without the one row it asks about: a search with "Norway" in it finds pages on Norway, not the table of all countries."""
+    if not (m := called_table(query)):
+        return query
+    start = query[:m.end()].strip()
+    years = set(re.findall(r"\b(?:19|20)\d\d\b", query))
+    return start if len(terms(start)) >= 4 and years & set(re.findall(r"\b(?:19|20)\d\d\b", start)) else query
+
+
+def flat_table(query: str, sections: list[tuple[int, str, str]], page: str = "") -> int | None:
+    """The same as subject_table for a table that reached us as plain lines: "6 Norway 1,098 1,033 +65"."""
+    if not (m := called_table(query)):
+        return None
+    years = set(re.findall(r"\b(?:19|20)\d\d\b", query))
+    kind = {_stem(w) for w in terms(m[0])}
+    names = {_stem(w) for w in terms(" ".join(re.findall(r"\b[A-Z][\w'-]+", query)))}
+    for i, title, content in sections:
+        lines = content.split("\n")
+        rows = [n for n, l in enumerate(lines) if re.match(r"\W*(?:\d{1,3}\s+)?[A-Z][^\d|]{2,40}(?:\s[+\-\u2212]?\d[\d,.]*%?){3,}\s*$", l)]
+        if len(rows) < 4:
+            continue
+        about = f"{page} {title} {' '.join(lines[max(0, rows[0] - 6):rows[0]])}"
+        if years and not years & set(re.findall(r"\b(?:19|20)\d\d\b", about)) or not kind <= {_stem(w) for w in terms(about)}:
+            continue
+        subjects = names - {_stem(w) for w in terms(f"{page} {title}")}
+        if any(subjects & {_stem(w) for w in terms(lines[n])} for n in rows):
+            return i
+    return None
+
+
+def subject_rows(query: str, title: str, content: str, page: str = "") -> list[int]:
+    """Line numbers of the rows about the subjects of the question: Japan and Spain in a medal table of eighty countries."""
+    names = {_stem(w) for w in terms(" ".join(re.findall(r"\b[A-Z][\w'-]+", query)))} - {_stem(w) for w in terms(f"{page} {title}")}
+    rows = []
+    for n, line in enumerate(content.split("\n")):
+        cells = [c.strip() for c in line.strip("| ").split("|")]
+        if len(cells) >= 4 and names & {_stem(w) for c in cells[:3] for w in terms(c)} and sum(bool(re.match(r"[+\-\u2212]?\d", c)) for c in cells) >= 3:
+            rows.append(n)
+    return rows
+
+
 def subject_table(query: str, tables: list[tuple[int, str, str]], page: str = "") -> int | None:
     """The table named in the question that has a row for its subject: the medal table with a line for Norway in it,
     not a page about Norway, whose tables list only its own sports and years."""
     years = set(re.findall(r"\b(?:19|20)\d\d\b", query))
-    called = re.search(r"\b(\w+)\s+(standings|rankings?|table|tally|leaderboard)\b", query, re.I)
+    called = called_table(query)
     if not called:
         return None
     kind = {_stem(w) for w in terms(called[0])}  # "final standings" is not met by a group's standings

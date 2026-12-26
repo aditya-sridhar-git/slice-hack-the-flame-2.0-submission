@@ -69,7 +69,7 @@ class Fetcher:
     def __init__(self, client: httpx.AsyncClient | None = None, resolver=resolve, contact: str = ""):
         self.client = client or httpx.AsyncClient(
             headers={"User-Agent": f"SliceSearchBot/0.1 ({contact}) httpx/{httpx.__version__}" if contact else UA, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Language": "en"},
-            limits=httpx.Limits(max_connections=150, max_keepalive_connections=60), follow_redirects=False)
+            limits=httpx.Limits(max_connections=150, max_keepalive_connections=20), follow_redirects=False)
         # The shared client must never remember cookies, or one sign-in would leak into other requests.
         self.client.cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
         self.resolver = resolver
