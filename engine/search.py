@@ -90,6 +90,9 @@ def tidy(url: str) -> str:
 def original_address(url: str) -> str:
     """The live article behind a mirror or an alternative address of the encyclopedia, so one page is not listed three times."""
     p = urlsplit(url)
+    if "@" in p.netloc:  # Somebody's name and password in a link are not ours to use or pass on.
+        p = p._replace(netloc=p.netloc.rpartition("@")[2])
+        url = urlunsplit(p)
     host = p.netloc.lower()
     lang = re.match(r"([a-z]{2,3})\.(?:m\.)?wikipedia(?:\.org$|-on-ipfs\.org$)", host)
     if not lang:

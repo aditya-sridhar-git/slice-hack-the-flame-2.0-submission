@@ -26,12 +26,14 @@ class Gemini:
         self.attempt_seconds, self.hedge_seconds = attempt_seconds, hedge_seconds
         self.rest: dict[tuple[int, str], float] = {}  # (key number, model) -> not before
         self.speed: dict[str, float] = {}
+        self.proven: set[str] = set()  # Models that have answered at least once.
         self.turn = 0
 
     def _combos(self, models: list[str]) -> list[tuple[int, str]]:
         now, n = time.monotonic(), len(self.keys)
         self.turn += 1
-        order = sorted(models, key=lambda m: self.speed.get(m, 5))
+        # A model that never answered, because it hangs or is used up, comes last: trying it costs time.
+        order = sorted(models, key=lambda m: (m not in self.proven, self.speed.get(m, 5)))
         return [(k, m) for m in order for k in ((self.turn + i) % n for i in range(n))
                 if self.rest.get((k, m), 0) <= now and self.rest.get((k, "*"), 0) <= now]
 
@@ -56,6 +58,7 @@ class Gemini:
         deadline = time.monotonic() + seconds
         tried: set[tuple[int, str]] = set()
         running: set[asyncio.Task] = set()
+        busy: dict[asyncio.Task, str] = {}
 
         async def attempt(key: int, model: str, limit: float) -> dict | None:
             started = time.monotonic()
@@ -65,9 +68,14 @@ class Gemini:
             except (TimeoutError, httpx.HTTPError):
                 if limit >= self.attempt_seconds:  # Only blame the model if it had a full attempt.
                     self._bench(key, model, 0, "")
+                self.speed[model] = max(self.speed.get(model, 0), time.monotonic() - started)
                 return None
+            except asyncio.CancelledError:  # Another model was faster: remember how long this one had already taken.
+                self.speed[model] = max(self.speed.get(model, 0), time.monotonic() - started)
+                raise
             if r.status_code == 200:
                 took = time.monotonic() - started
+                self.proven.add(model)
                 self.speed[model] = 0.7 * self.speed.get(model, took) + 0.3 * took
                 return r.json()
             self._bench(key, model, r.status_code, r.text[:5000])
@@ -76,12 +84,17 @@ class Gemini:
         try:
             while self.keys:
                 left = deadline - time.monotonic()
-                combo = next((c for c in self._combos(models) if c not in tried), None) if len(running) < 3 else None
+                # When a model hangs it hangs on every key, so what starts beside it is another model, if there is one.
+                waiting_on = {busy[t] for t in running}
+                free = [c for c in self._combos(models) if c not in tried] if len(running) < 3 else []
+                combo = next((c for c in free if c[1] not in waiting_on), free[0] if free else None)
                 if left < 0.2 or (combo is None and not running):
                     break
                 if combo:
                     tried.add(combo)
-                    running.add(asyncio.create_task(attempt(*combo, min(left, self.attempt_seconds))))
+                    task = asyncio.create_task(attempt(*combo, min(left, self.attempt_seconds)))
+                    busy[task] = combo[1]
+                    running.add(task)
                 # A slow answer is not waited for: another key and model starts alongside it.
                 done, running = await asyncio.wait(running, timeout=min(left, self.hedge_seconds if len(running) < 3 else left), return_when=asyncio.FIRST_COMPLETED)
                 for t in done:
@@ -122,6 +135,7 @@ class Gemini:
                                                json={"contents": [{"parts": [{"text": "Reply with the word ok."}]}]})
                 if r.status_code == 200:
                     self.speed[model] = time.monotonic() - started
+                    self.proven.add(model)
                 else:
                     self._bench(key, model, r.status_code, r.text[:5000])
             except (TimeoutError, httpx.HTTPError):

@@ -37,7 +37,7 @@ class Fact:
             self.kind = "release"
         elif _ASKS_WHEN.search(query) and (event := next((found for asked, found in _EVENTS if asked.search(query)), None)):
             self.kind = "event"
-            self._event = re.compile(rf"{event}(?:[^.]|\.(?=\s?\d)){{0,90}}?{_YEAR}|{_YEAR}[^.\n]{{0,60}}?{event}", re.I)
+            self._event = re.compile(rf"(?<!after )(?<!before )(?<!since )(?<!until ){event}(?:[^.]|\.(?=\s?\d)){{0,90}}?{_YEAR}|{_YEAR}[^.\n]{{0,60}}?{event}", re.I)
 
     def __bool__(self) -> bool:
         return bool(self.kind)
@@ -49,12 +49,16 @@ class Fact:
             return states_date_of(self.version, text)
         return bool(self._event and self._event.search(text))
 
+    def _body(self, s) -> str:
+        """A heading such as "After the opening (1933-1982)" is not a statement about the opening."""
+        return s.content.removeprefix(s.title) if self.kind == "event" and "\n" in s.content else s.content
+
     def page_states(self, slices: list) -> bool:
         """A biography gives the birth at its start; further down, a birth is somebody else's."""
-        return any(self.states(s.content) for s in (slices[:8] if self.kind == "birth" else slices) if not s.user)
+        return any(self.states(self._body(s)) for s in (slices[:8] if self.kind == "birth" else slices) if not s.user)
 
     def passage(self, slices: list, order: list[int]) -> int | None:
-        found = [i for i, s in enumerate(slices) if not s.user and self.states(s.content)]
+        found = [i for i, s in enumerate(slices) if not s.user and self.states(self._body(s))]
         if not found:
             return None
         if self.kind == "birth":  # The page's own subject comes first on it.
@@ -96,7 +100,7 @@ def about_version(version: str, title: str, url: str) -> int:
 
 def reputable(host: str) -> bool:
     """Official sites and the standard reference works, as opposed to pages that anybody may have written."""
-    return bool(OFFICIAL.search(host) or re.search(r"(?:^|\.)(?:wikipedia\.org|britannica\.com|thecanadianencyclopedia\.ca)$", host))
+    return bool(OFFICIAL.search(host) or re.search(r"(?:^|\.)(?:wikipedia\.org|britannica\.com|nobelprize\.org|thecanadianencyclopedia\.ca)$", host))
 
 
 _ANY_DAY = re.compile(rf"\b(?:19|20)\d\d-\d\d-\d\d\b|\b\d{{1,2}} {_MONTH},? (?:19|20)\d\d\b|\b{_MONTH} \d{{1,2}}(?:st|nd|rd|th)?,? (?:19|20)\d\d\b", re.I)
@@ -141,6 +145,18 @@ def series_asked(query: str, texts: list[str], today: str | None = None) -> str 
     best = top[0][0]
     before = re.search(r"\b(?:previous|prior|before|second)\b", query, re.I)
     return "{}.{}".format(*best[0 if before else 1])
+
+
+def same_edition(query: str, pages: list[tuple[str, str]]) -> set[int]:
+    """Which pages to leave out because they are another version of a page for the version asked for: /docs/9.1/types.html beside /docs/18/types.html."""
+    said = set(re.findall(r"(?<![\d.])\d{1,3}(?:\.\d+){0,2}(?![\d.]*\d)", query))
+    groups: dict[tuple, list[tuple[int, str]]] = {}
+    for i, (url, title) in enumerate(pages):
+        host, _, path = re.sub(r"^https?://(?:www\.)?", "", url).partition("/")
+        found = re.findall(r"(?<=/)(\d{1,3}(?:\.\d+){0,2}|current|latest|stable|devel|dev)(?=/[^/])", "/" + path)
+        if len(found) == 1:
+            groups.setdefault((host, ("/" + path).replace(f"/{found[0]}/", "/*/", 1), re.sub(r"[\W\d_]+", " ", title).strip().lower()), []).append((i, found[0]))
+    return {i for g in groups.values() if any(v in said for _, v in g) for i, v in g if v not in said}
 
 
 def same_page_of(version: str, urls: list[str], limit: int = 4) -> list[str]:
