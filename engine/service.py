@@ -28,6 +28,8 @@ from .trust import written_date, OFFICIAL, outdated_notice, page_date, shingles,
 
 log = logging.getLogger("engine")
 OUTLINE_MAX = 16
+CHOICES = 18  # Passages Gemini chooses from when a page is inspected.
+BUNDLE_MAX, BUNDLE_WITH_TABLES = 700, 900  # tokens
 FIND_SECONDS = 16.5
 WALL = re.compile(r"(?:sign|log)[ -]?in (?:to|or (?:register|sign up|create)|required)|(?:must|need to|have to|please) (?:be )?(?:sign|log)(?:ged|ed)?[ -]?in|login required|members? only|authentication required|subscribe to (?:continue|read)", re.I)
 
@@ -260,7 +262,7 @@ class Engine:
             self.vectors.popitem(last=False)
         return out
 
-    async def rank_slices(self, query: str, slices: list[Slice], seconds: float, shortlist: int = 24) -> dict[int, float]:
+    async def rank_slices(self, query: str, slices: list[Slice], seconds: float, shortlist: int = 24, vectors: bool = True) -> dict[int, float]:
         """Score slices by keyword and meaning. Keywords alone if vectors are unavailable."""
         if not query.strip():
             return {i: 1 / (i + 1) for i in range(len(slices))}
@@ -270,7 +272,7 @@ class Engine:
             rest = [i for i in range(len(slices)) if i not in set(chosen)]
             chosen += rest[:: max(1, len(rest) // (shortlist - len(chosen)))][: shortlist - len(chosen)]
         near: list[int] = []
-        if self.llm and seconds > 0.8 and len(slices) > 3:
+        if vectors and self.llm and seconds > 0.8 and len(slices) > 3:
             try:
                 q, vs = await asyncio.gather(self._embed([query], "RETRIEVAL_QUERY", seconds),
                                              self._embed([slices[i].content for i in chosen], "RETRIEVAL_DOCUMENT", seconds))
@@ -506,11 +508,15 @@ class Engine:
         # inspect is not told the reader's role, so recall it from the find that led here.
         bundle: Slice | None = None
         need = self.hints.get(f"{canonical(req.url)}|{req.query}", (0, req.query))[1]
-        scores = await self.rank_slices(need, slices, 3.5)
+        # On a short page Gemini reads every passage anyway, so vectors would only use up the daily allowance.
+        scores = await self.rank_slices(need, slices, 3.5, vectors=len(slices) > CHOICES)
         order = sorted(range(len(slices)), key=lambda i: (-scores.get(i, 0), i))
         if len(slices) > 3 and req.query.strip():
-            top = sorted(order[:18])  # In page order, so the page's own structure helps the choice.
+            top = sorted(order[:CHOICES])  # In page order, so the page's own structure helps the choice.
             picked = [top[i] for i in await self.roles.order_slices(need, [slices[i].content for i in top], 6)]
+            if not picked and len(slices) <= CHOICES:  # Gemini gave no order, so meaning has to come from vectors after all.
+                scores = await self.rank_slices(need, slices, 3.5)
+                order = sorted(range(len(slices)), key=lambda i: (-scores.get(i, 0), i))
             order = picked + [i for i in order if i not in set(picked)]
             # A section headed with the very thing asked about belongs in the answer, beside sections on its siblings.
             asked = set(terms(req.query))
@@ -529,18 +535,27 @@ class Engine:
             listed.insert(0, {"slice_id": bundle.slice_id, "kind": bundle.kind, "title": bundle.title, "tokens": bundle.tokens})
         return {"outline": listed, "warnings": warnings}
 
-    @staticmethod
-    def _bundle(picked: list[Slice], page: list[Slice] | None = None) -> Slice | None:
+    @classmethod
+    def _bundle(cls, picked: list[Slice], page: list[Slice] | None = None) -> Slice | None:
         """The best few passages under one ID, unchanged, for answers that are spread over a page."""
         chosen: list[Slice] = []
         for s in picked[:3]:
-            if not chosen or sum(c.tokens for c in chosen) + s.tokens <= 700:
+            if not chosen or sum(c.tokens for c in chosen) + s.tokens <= BUNDLE_MAX:
                 chosen.append(s)
+        if page:
+            place = {s.slice_id: i for i, s in enumerate(page)}
+            for s in chosen[:]:  # An introduction without the table right below it leaves out the figures.
+                below = page[place[s.slice_id] + 1:][:1]
+                if s.kind == "section" and below and below[0].kind == "table" and below[0] not in chosen \
+                        and (below[0].title + " > ").startswith(s.title + " > ") and sum(c.tokens for c in chosen) + below[0].tokens <= BUNDLE_WITH_TABLES:
+                    chosen.append(below[0])
+            chosen.sort(key=lambda s: place[s.slice_id])  # "Additionally, ..." makes no sense before what it adds to.
+        return cls._join(chosen)
+
+    @staticmethod
+    def _join(chosen: list[Slice]) -> Slice | None:
         if len(chosen) < 2:
             return None
-        if page:  # Read in page order: "Additionally, ..." makes no sense before what it adds to.
-            place = {s.slice_id: i for i, s in enumerate(page)}
-            chosen.sort(key=lambda s: place[s.slice_id])
         content = "\n\n[...]\n\n".join(s.content for s in chosen)
         return Slice("+".join(s.slice_id for s in chosen), "section", clip("Best passages: " + "; ".join(dict.fromkeys(s.title for s in chosen)), 200),
                      content, tokens(content), any(s.user for s in chosen))
@@ -560,9 +575,9 @@ class Engine:
     def _pick(cls, doc: Doc, slice_id: str) -> Slice | None:
         by_id = {s.slice_id: s for s in doc.slices}
         parts = slice_id.split("+")
-        if len(parts) > 3 or any(p not in by_id for p in parts):
+        if len(parts) > 6 or len(set(parts)) < len(parts) or any(p not in by_id for p in parts):
             return None
-        return by_id[parts[0]] if len(parts) == 1 else cls._bundle([by_id[p] for p in parts])
+        return by_id[parts[0]] if len(parts) == 1 else cls._join([by_id[p] for p in parts])
 
     async def open(self, req: OpenRequest) -> dict:
         doc = await self.load(req.url, req.account, 13)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 
 import httpx
@@ -39,7 +40,9 @@ class Gemini:
         if status in (401, 403) or (status == 400 and "api key" in message.lower()):
             self.rest[(key, "*")] = float("inf")
         elif status == 429:
-            self.rest[(key, model)] = now + 45
+            # A used-up daily allowance stays used up: Google says how long, so the key is not tried again before then.
+            wait = re.search(r'"retryDelay":\s*"(\d+)', message) if "PerDay" in message else None
+            self.rest[(key, model)] = now + max(45, int(wait[1]) if wait else 0)
         elif status == 404:  # Unknown model: the same on every key.
             for k in range(len(self.keys)):
                 self.rest[(k, model)] = float("inf")
@@ -66,7 +69,7 @@ class Gemini:
                 took = time.monotonic() - started
                 self.speed[model] = 0.7 * self.speed.get(model, took) + 0.3 * took
                 return r.json()
-            self._bench(key, model, r.status_code, r.text[:500])
+            self._bench(key, model, r.status_code, r.text[:5000])
             return None
 
         try:
@@ -119,7 +122,7 @@ class Gemini:
                 if r.status_code == 200:
                     self.speed[model] = time.monotonic() - started
                 else:
-                    self._bench(key, model, r.status_code, r.text[:500])
+                    self._bench(key, model, r.status_code, r.text[:5000])
             except (TimeoutError, httpx.HTTPError):
                 self._bench(key, model, 0, "")
         if self.keys:

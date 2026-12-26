@@ -70,3 +70,10 @@ async def test_slow_answer_is_overtaken_by_another_model():
     g = gemini(lambda k, m: "hang" if m == "m1" else 200, keys=("one",), hedge_seconds=0.1)
     started = time.monotonic()
     assert await g.json("p", {}, 5) == {"a": 1} and time.monotonic() - started < 1
+
+
+async def test_a_used_up_daily_allowance_is_left_alone_until_it_returns():
+    daily = '{"quotaId": "EmbedContentRequestsPerDayPerProjectPerModel-FreeTier", "retryDelay": "83198s"}'
+    g = gemini(lambda k, m: 200)
+    g._bench(0, "m1", 429, daily); g._bench(1, "m1", 429, '{"quotaId": "RequestsPerMinute", "retryDelay": "12s"}')
+    assert g.rest[(0, "m1")] - time.monotonic() > 83000 and 40 < g.rest[(1, "m1")] - time.monotonic() <= 45

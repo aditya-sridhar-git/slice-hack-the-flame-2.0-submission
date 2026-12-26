@@ -58,3 +58,34 @@ async def test_a_bundle_reads_in_page_order():
     e = engine({U: page(body)}, llm=FakeLLM(pick))
     got = await e.open(op((await e.inspect(ask("facts")))["outline"][0]["slice_id"]))
     assert got["content"].index("Fact 1.") < got["content"].index("Fact 4.")
+
+
+async def test_an_introduction_brings_the_table_below_it():
+    from .helpers import FakeLLM
+    table = "<table><tr><th>Requests<th>Price</tr><tr><td>Extra million<td>$0.30</tr></table>"
+    body = f"<h2>About</h2><p>{LONG}</p><h2>Plans</h2><p>Minimum $5. {LONG}</p><h2>Usage</h2><p>Usage is billed monthly.</p>{table}" + "".join(f"<h2>Part {i}</h2><p>{LONG}</p>" for i in range(4))
+    for wanted in (("Usage is billed",), ("Minimum $5", "Usage is billed")):
+        pick = lambda p: {"best": [int(x.split("]")[0]) for w in wanted for x in p.split("\n\n[")[1:] if w in x]}
+        e = engine({U: page(body)}, llm=FakeLLM(pick))
+        got = await e.open(op((await e.inspect(ask("cost")))["outline"][0]["slice_id"]))
+        assert all(w in got["content"] for w in (*wanted, "$0.30"))
+        assert got["content"].index("Usage is billed") < got["content"].index("$0.30")
+
+
+async def test_a_table_from_another_section_or_a_huge_one_is_not_added():
+    from .helpers import FakeLLM
+    rows = "".join(f"<tr><td>Item number {i} of a long price list<td>{i}</tr>" for i in range(80))
+    for middle in ("<h2>Other</h2><table><tr><th>A<th>B</tr><tr><td>stray<td>1</tr></table>", f"<table><tr><th>A<th>stray</tr>{rows}</table>"):
+        body = f"<h2>Usage</h2><p>Usage is billed monthly. {LONG}</p>{middle}" + "".join(f"<h2>Part {i}</h2><p>{LONG}</p>" for i in range(4))
+        e = engine({U: page(body)}, llm=FakeLLM(lambda p: {"best": [int(x.split("]")[0]) for x in p.split("\n\n[")[1:] if "Usage is billed" in x]}))
+        got = await e.open(op((await e.inspect(ask("cost")))["outline"][0]["slice_id"]))
+        assert "Usage is billed" in got["content"] and "stray" not in got["content"]
+
+
+async def test_vectors_are_only_asked_for_when_a_page_has_more_passages_than_gemini_reads():
+    from .helpers import FakeLLM
+    for parts, used in ((10, False), (30, True)):
+        asked = []
+        e = engine({U: page("".join(f"<h2>Part {i}</h2><p>Text {i}. {LONG}</p>" for i in range(parts)))}, llm=FakeLLM(lambda p: {"best": [0]}, lambda t: asked.append(t) or [1.0, 0.0]))
+        await e.inspect(ask("text"))
+        assert bool(asked) == used

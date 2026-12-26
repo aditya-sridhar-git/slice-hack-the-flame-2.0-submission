@@ -32,7 +32,7 @@ uv sync
 cp .env.example .env      # then fill in the keys; get them privately, not through git
 ```
 
-Run the tests (145, no network or keys needed):
+Run the tests (149, no network or keys needed):
 
 ```sh
 .venv/Scripts/python -m pytest -q engine/tests
@@ -105,15 +105,20 @@ After run 7 we were first on the practice board.
 
 ## Do this next
 
-1. **Fix the queue.** After run 7, all pages over 1,500 characters and all PDFs were moved into one pool of 8 worker processes (`_build` in `service.py`, `pdf_text` in `fetch.py`). We think small pages now wait behind huge filings and PDFs. This is **a strong suspicion, not proven**. First reproduce it with `bench/replay.py`, then try separate pools for small pages, big pages and PDFs.
-2. **Keep a section's table with its introduction** when `inspect` bundles passages (`_bundle` in `service.py`).
-3. **Send fewer embedding requests.** Gemini refuses many of them (error 429), and ranking then falls back to keywords. That happened 36 times in run 8.
-4. Rerun the tests, the replay, the blind questions and the local check. Then use run 9.
+1. **Find out why Boeing timed out, using the run 8 trace.** The shared pool is now an unlikely cause:
+   - The real Boeing 10-K (3.3 MB) takes 0.9 s to read. An ACL paper takes about 0.15 s.
+   - A live burst of 12 searches did not reproduce the slowdown: searches took 5 to 11 s, the Boeing `inspect` 0.8 s, and the median wait for a worker was 0.0 s.
+   - In a simulated burst of 12 searches, small pages did wait up to 3.4 s. An even split into three pools fixed that but slowed big filings from 4.3 s to 7.3 s.
+   - `inspect` allows 11 s to download plus 2 to 3 s for a rescue, which matches the 13 s timeout. So a slow **download** is the better guess, still not proven. In the trace, "The page took too long to load." means the download; "This took too long." means something later.
+2. **Done: a section's table comes with its introduction** (`_bundle` in `service.py`). The live Cloudflare page now gives finance both the $5 and the $0.30.
+3. **Done: fewer wasted Gemini requests.** Many of the 429 errors are a **daily** limit, not a short one. Each key gets 1,000 embedded texts a day (every text in a batch counts), and most larger models allow 20 requests a day. A used-up key now rests until Google says it is back, and pages of 18 passages or fewer no longer use embeddings unless Gemini fails to order them.
+4. **Mind the reset time.** On 26 December at 14:23 IST all three keys were out of embeddings until about 13:30 IST on the 27th. Do the final run after that reset, and do no heavy local testing between the reset and the run.
+5. Replay the run 8 trace, then use run 9.
 
 Known weak spots for the hidden tasks:
 
 - Unseen wording: on a fresh batch of 13 made-up attack, login and outdated pages, the engine got 9 right first time. All 30 cases pass now, but only because they were then fixed.
-- Blind questions: the last run had a good answer in the top three for 11 of 12, and first for 10. The miss was the GitHub Team plan price for a finance role. This has not been rerun since the wording fixes.
+- Blind questions: the last run had a good answer in the top three for 11 of 12, and first for 10. The miss was the GitHub Team plan price for a finance role. Rerun on the 26th without embeddings: 11 of 12, all 11 first; the miss was GitHub Team plan for a security role.
 - The built-in role hints in `roles.py` (`COMMON`) cover finance, engineering and security, which are also practice roles. They are worded generally, but keep an eye on over-tuning.
 
 ## Not started
