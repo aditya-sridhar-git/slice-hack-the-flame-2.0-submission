@@ -69,3 +69,18 @@ async def test_the_edition_before_the_newest_is_found_without_a_model():
     e = engine({new: body(2025), old: body(2024)}, {"*": [Hit(new, "Gem 2025 Proceedings of the Conference", "Front matter of the Gem conference.")]})
     got = (await e.find(FindRequest(contract="agent-search/1", query="Gem main conference proceedings front matter of the edition before the most recent: papers accepted"), end=time.monotonic() + 9))["results"]
     assert got[0]["url"] == old
+
+
+def test_the_long_term_series_are_read_from_a_list_that_marks_them():
+    from engine.facts import product_of, series_asked
+    rows = """| 6.1 | Aug 5, 2026 |
+| 6.0 | Dec 3, 2025 |
+| 5.2 (LTS) | Apr 2, 2025 | 5.2.20 Dec 2, 2026 | Apr 30, 2028 |
+| 5.1 | Aug 7, 2024 |
+| 4.2 (LTS) | Apr 3, 2023 | 4.2.30 Apr 7, 2026 | Apr 30, 2026 |
+| 3.2 (LTS) | Apr 6, 2021 |
+| 6.2 (LTS) | Apr 7, 2027 |"""
+    assert series_asked("Gem latest LTS series as of December 31, 2025", [rows]) == "5.2"
+    assert series_asked("Gem previous to latest LTS series as of December 31, 2025", [rows]) == "4.2"
+    assert series_asked("Gem latest LTS series as of December 31, 2025", ["| 6.0 | Dec 3, 2025 |\n| 5.2 | Apr 2, 2025 |"]) is None
+    assert product_of("Gem DB previous to latest LTS series as of December 31, 2025") == product_of("newest Gem DB LTS series") == "Gem DB"

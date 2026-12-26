@@ -113,6 +113,9 @@ def names_subject(title: str, wanted: str) -> bool:
 def product_of(query: str) -> str:
     """The name in "previous to newest Acme DB 3.x minor series as of June 2025": Acme DB."""
     m = re.search(r"\b(?:newest|latest|most recent)\s+(.{2,60}?)\s+(?:\d+\.x\b|(?:first|initial|major|minor|stable|feature|release)\b|series\b)", query, re.I)
+    if m and not re.fullmatch(r"LTS|long[- ]term support", m[1].strip(), re.I):
+        return re.sub(r"\s+(?:LTS|long[- ]term support)$", "", m[1].strip(), flags=re.I)
+    m = re.match(r"\s*(.{2,60}?)\s+(?:(?:the\s+)?(?:previous|prior)\s+to\s+)?(?:the\s+)?(?:newest|latest|most recent)\s+(?:LTS|long[- ]term support)\b", query, re.I)  # "Acme DB previous to latest LTS series"
     return m[1].strip() if m else ""
 
 
@@ -146,7 +149,7 @@ def series_asked(query: str, texts: list[str], today: str | None = None) -> str 
 
     "Newest 3.x series as of January 2025" is a matter of comparing dates, which a model sometimes gets wrong. Only answers from a list
     that dates first releases (3.4.0, or 3.4) and has no gap between the two newest series."""
-    if not re.search(r"\b(?:newest|latest|most recent)\b", query, re.I) or re.search(r"\bLTS\b|long[- ]term|\bpatch\b", query, re.I) or not re.search(r"\bseries\b|\d\.x\b", query, re.I):
+    if not re.search(r"\b(?:newest|latest|most recent)\b", query, re.I) or re.search(r"\bpatch\b", query, re.I) or not re.search(r"\bseries\b|\d\.x\b", query, re.I):
         return None
     limit = today or date.today().isoformat()
     if m := re.search(r"\bas of\b(.{4,30})", query, re.I):
@@ -154,6 +157,8 @@ def series_asked(query: str, texts: list[str], today: str | None = None) -> str 
             return None
         limit = day
     major = re.search(r"\b(\d+)\.x\b", query)
+    lasting = re.compile(r"\bLTS\b|\blong[- ]term support\b", re.I)  # Only some series get long-term support, and a list marks which.
+    lts = bool(lasting.search(query))
     votes: Counter = Counter()
     for text in texts:
         first: dict[tuple[int, int], tuple[bool, str]] = {}  # The line that says "released" counts before one that only mentions the version.
@@ -163,6 +168,10 @@ def series_asked(query: str, texts: list[str], today: str | None = None) -> str 
         lines = [f"{a} {b}" if len(versions(a)) == 1 and len(a) < 60 and not _ANY_DAY.search(a) and _ANY_DAY.search(b) and not versions(b) else a for a, b in zip(lines, [*lines[1:], ""])]
         for line in lines:
             days, named = _ANY_DAY.findall(line), versions(line)
+            if lts:
+                if not lasting.search(line):
+                    continue
+                named = [v for v in named if not any(v != w and v.startswith(w + ".") for w in named)]  # "4.2 LTS | 4.2.30": the series and its latest patch.
             if not days or len(named) != 1 or re.search(r"\d[.-]?(?:rc|beta|alpha|preview)|\b(?:rc|beta|alpha|preview|candidate)\d*\b", line, re.I):
                 continue
             part = [int(x) for x in named[0].split(".")]
@@ -173,9 +182,9 @@ def series_asked(query: str, texts: list[str], today: str | None = None) -> str 
         out = sorted(v for v, (_, day) in first.items() if day <= limit)
         days = sorted(date.fromisoformat(first[v][1]) for v in out)
         gaps = sorted((b - a).days for a, b in zip(days, days[1:]))
-        if gaps and (date.fromisoformat(limit) - days[-1]).days > 2.5 * gaps[len(gaps) // 2] + 120:
+        if gaps and not lts and (date.fromisoformat(limit) - days[-1]).days > 2.5 * gaps[len(gaps) // 2] + 120:
             continue  # Nothing new for far longer than usual: the list was written long before the day that counts.
-        if len(out) >= 2 and out[-1][0] == out[-2][0] and out[-1][1] == out[-2][1] + 1:
+        if len(out) >= 2 and (lts or out[-1][0] == out[-2][0] and out[-1][1] == out[-2][1] + 1):
             votes[(out[-2], out[-1])] += 1
     # A list that stops earlier was simply written earlier, so it cannot outvote one that several sources agree goes further.
     known = max((v[1] for v, n in votes.items() if n >= 2), default=None)
