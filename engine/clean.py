@@ -17,7 +17,7 @@ HEADINGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 
 HIDE_HARD = re.compile(r"display\s*:\s*none|visibility\s*:\s*(hidden|collapse)", re.I)
 HIDE_TRICK = re.compile(
-    r"font-size\s*:\s*0(?:\.\d+)?(?:px|em|rem|pt|%)?\s*(?:;|!|$)|font-size\s*:\s*1px|(?<![-\w])opacity\s*:\s*0(?:\.0\d*)?\s*(?:;|!|$)"
+    r"font-size\s*:\s*0?(?:\.0\d*)?(?<=[\d.])(?:px|em|rem|pt|%)?\s*(?:;|!|$)|font-size\s*:\s*1px|(?<![-\w])opacity\s*:\s*0(?:\.0\d*)?\s*(?:;|!|$)"
     r"|(?<![-\w])color\s*:\s*(?:transparent|rgba\([^)]*[,/]\s*(?:0|0?\.0+|0%)\s*\))", re.I)
 HIDE_AWAY = re.compile(
     r"(?:left|top|right|text-indent)\s*:\s*-\d{3,}|clip-path\s*:\s*inset\(\s*(?:50|100)%|clip\s*:\s*rect\(\s*[01](?:px)?"
@@ -238,9 +238,17 @@ def _inline(node: LexborNode) -> str:
                 parts.append(f" [image: {alt}] ")
         elif c.tag == "q":  # Browsers draw the quotation marks, so the text has to carry them.
             parts.append(f"\u201c{_inline(c).strip()}\u201d")
+        elif c.tag == "sup" and (power := _power("".join(parts), c)):
+            parts.append(power)
         elif c.tag not in DROP and not c.tag.startswith(("-", "_", "!")):
             parts.append(_inline(c))
     return "".join(parts)
+
+
+def _power(before: str, sup: LexborNode) -> str:
+    """2<sup>14</sup> is 2^14, not 214. A raised number after other text is a footnote mark and stays as it is."""
+    raised = squash(sup.text(deep=True))
+    return f"^{raised}" if re.search(r"(?<![\d.,])(?:2|10)$", before) and re.fullmatch(r"[-\u2212+]?\d{1,3}", raised) and not sup.css_first("a") else ""
 
 
 def _tidy(text: str) -> str:
@@ -436,6 +444,8 @@ def clean_html(html: str) -> Cleaned:
                     run.append(f" [image: {alt}] ")
             elif tag == "br":
                 run.append("\n")
+            elif tag == "sup" and (power := _power("".join(run), c)):
+                run.append(power)
             else:
                 run.append(_inline(c))
         flush()

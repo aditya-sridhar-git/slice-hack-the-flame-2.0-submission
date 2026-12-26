@@ -80,6 +80,30 @@ def own_site(query: str, hits: list[Hit]) -> str | None:
     return None
 
 
+def named_site(query: str) -> str | None:
+    """The website of the public body that the question itself names: a national agency, or the foundation behind a prize."""
+    if re.search(r"\bNobel\b", query):
+        return "nobelprize.org"
+    if m := re.search(r"\b((?:[A-Z][a-z]+ (?:and |of |the )*){1,4}(?:Service|Administration|Agency|Bureau|Survey))\b", query):
+        initials = "".join(w[0] for w in m[1].split() if w[0].isupper()).lower()
+        if len(initials) >= 3:
+            return f"{initials}.gov"
+    m = re.search(r"\b(NASA|NOAA|USGS|NIST|CDC|FDA|EPA|NIH)\b", query)
+    return f"{m[1].lower()}.gov" if m else None
+
+
+def price_pages(query: str, urls: list[str], owner: str) -> list[str]:
+    """Where a maker keeps the prices of one product, from the address of another page on it: docs.acme.com/run/quotas -> acme.com/run/pricing."""
+    words, out = set(re.findall(r"[a-z0-9]{3,}", query.lower())), []
+    for u in urls:
+        p = urlsplit(u)
+        host = re.sub(r"^(?:docs?|developers?|support|help)\.(?=[^.]+\.[^.]+)", "", p.hostname or "")
+        part = next((x for x in p.path.split("/")[:3] if x.lower() in words), None)
+        if part and same_owner(host, owner) and (v := f"https://{host}/{part}/pricing") not in out:
+            out.append(v)
+    return out[:2]
+
+
 def tidy(url: str) -> str:
     """The address to cite: no jump-to-section or tracking leftovers. Keeps "#/" and "#!" addresses, which some sites need."""
     p = urlsplit(url)
@@ -93,10 +117,15 @@ def original_address(url: str) -> str:
     if "@" in p.netloc:  # Somebody's name and password in a link are not ours to use or pass on.
         p = p._replace(netloc=p.netloc.rpartition("@")[2])
         url = urlunsplit(p)
+    if "//" in p.path and "http" not in p.path:
+        p = p._replace(path=re.sub(r"/{2,}", "/", p.path))
+        url = urlunsplit(p)
     host = p.netloc.lower()
     lang = re.match(r"([a-z]{2,3})\.(?:m\.)?wikipedia(?:\.org$|-on-ipfs\.org$)", host)
     if not lang:
         return url
+    if m := re.match(r"/api/rest_v1/page/(?:summary|html|mobile-html)/([^/]+)$", p.path):  # The data behind an article.
+        p = p._replace(path=f"/wiki/{m[1]}")
     name = p.path.removeprefix("/wiki/") if p.path.startswith("/wiki/") else dict(parse_qsl(p.query)).get("title", "") if p.path.startswith("/w/index.php") else ""
     return f"https://{lang[1]}.wikipedia.org/wiki/{quote(unquote(name).replace(' ', '_'), safe=chr(39) + '/:(),_-.!*')}" if name else url
 

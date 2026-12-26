@@ -24,6 +24,8 @@ _EVENTS = [(re.compile(asked, re.I), found) for asked, found in (
     (r"\bdedicat(?:ed|ion)\b", r"\bdedicat(?:ed|ion)\b"),
     (r"\b(?:completed|completion)\b", r"\b(?:completed|completion)\b"))]
 _RELEASE = re.compile(r"\breleas\w*\b", re.I)
+_ASKS_ACCEPTED = re.compile(r"\b(?:papers?|submissions?|articles?) (?:were |was )?accepted\b|\baccepted (?:\w+ )?(?:papers?|submissions?|articles?)\b", re.I)
+_ACCEPTED = re.compile(r"\b\d{1,3}(?:,\d{3})+\b|\b\d{3,5}\b", re.I)
 
 
 class Fact:
@@ -31,13 +33,15 @@ class Fact:
 
     def __init__(self, query: str, version: str | None = None):
         self.kind, self.version, self._event = "", version, None
-        if _ASKS_BIRTH.search(query):
+        if _ASKS_ACCEPTED.search(query):
+            self.kind = "count"
+        elif _ASKS_BIRTH.search(query):
             self.kind = "birth"
         elif version and _RELEASE.search(query):
             self.kind = "release"
         elif _ASKS_WHEN.search(query) and (event := next((found for asked, found in _EVENTS if asked.search(query)), None)):
             self.kind = "event"
-            self._event = re.compile(rf"(?<!after )(?<!before )(?<!since )(?<!until ){event}(?:[^.]|\.(?=\s?\d)){{0,90}}?{_YEAR}|{_YEAR}[^.\n]{{0,60}}?{event}", re.I)
+            self._event = re.compile(rf"(?<!after )(?<!before )(?<!since )(?<!until ){event}(?:[^.]|\.(?=\s?\d)){{0,90}}?{_YEAR}|{_YEAR}[^.\n]{{0,120}}?{event}", re.I)
 
     def __bool__(self) -> bool:
         return bool(self.kind)
@@ -45,6 +49,8 @@ class Fact:
     def states(self, text: str) -> bool:
         if self.kind == "birth":
             return bool(_BIRTH.search(text))
+        if self.kind == "count":  # "1,699 papers accepted to the Main Conference"
+            return any(_ASKS_ACCEPTED.search(s) and any(not re.fullmatch(r"(?:19|20)\d\d", n) for n in _ACCEPTED.findall(s)) for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", re.sub(r"\s+", " ", text)))
         if self.kind == "release":
             return states_date_of(self.version, text)
         return bool(self._event and self._event.search(text))
@@ -63,6 +69,8 @@ class Fact:
             return None
         if self.kind == "birth":  # The page's own subject comes first on it.
             return found[0]
+        if self.kind == "count" and (main := [i for i in found if re.search(r"\bmain conference\b", slices[i].content, re.I)]):
+            found = main
         place = {i: n for n, i in enumerate(order)}
         return min(found, key=lambda i: (slices[i].kind == "table" and self.kind == "release", place.get(i, len(order)), i))
 
