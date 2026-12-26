@@ -19,7 +19,7 @@ from .facts import Fact, about_version, birthplace, born_in, names_subject, one_
 from .fetch import Fetched, Fetcher
 from .llm import Gemini, LLMUnavailable
 from .rank import keyword_rank, merge, named_tables, rows_asked, rows_explained, subject_table, subject_tables, terms, vector_rank
-from .roles import Roles, standing_page, subject, usual_for, with_figures
+from .roles import STANDING, Roles, better_lead, leads, said_by, standing_page, standing_searches, subject, usual_for, with_figures
 from .caselaw import CaseLaw
 from .encyclopedia import Encyclopedia, people_named
 from .court import court_opinion
@@ -384,6 +384,7 @@ class Engine:
         early = asyncio.create_task(search(req.query, named_by_query)) if named_by_query else None
         thing = asyncio.create_task(about_it()) if not (req.role or req.source or req.account) else None
         first, named = asyncio.create_task(search(req.query)), [asyncio.create_task(lookup(i)) for i in self.indexes if not req.source]
+        usual = [asyncio.create_task(search(q)) for q in standing_searches(req.role, req.query)] if not req.source else []
         marks = [("start", left())]
         needs, extra = await self.roles.plan(req.query, req.role, 5 if req.source else 2)
         if not req.role and not req.source:
@@ -405,18 +406,20 @@ class Engine:
         own = re.sub(r"^(?:docs?|developers?|support|help|www)\.(?=[^.]+\.[^.]+)", "", own) if own else own
         if own and manual_site.removeprefix("www.") == own:  # The search tool keeps docs.acme.com apart from acme.com.
             manual_site = f"docs.{own}"
-        own_searches = [extra[0], *(f"{subject(req.query)} {w}" for w in usual_for(req.role)[1][:1])] if own else []
+        own_searches = [extra[0], *(f"{subject(req.query)} {w}" for w in usual_for(req.role)[1][:1] if w == "pricing")] if own else []
         # Which version was the newest on a day is settled by a dated list of all of them.
         history = f"{product_of(req.query)} release history dates all versions" if product_of(req.query) and re.search(r"\bseries\b|\d\.x\b", req.query, re.I) and not (req.role or req.source or corrected) else ""
         # One slow search must not use up the time needed to read the pages.
         also = [asyncio.create_task(c) for c in [*(search(q) for q in [*extra, *more, *([history] if history else [])]), *([search(q, own) for q in own_searches] if own else []),
-                                                         *([search(f"{subject(req.query)} {'quotas limits' if w == 'limits' else w}", manual_site) for w in usual_for(req.role)[1][:1] if w != "pricing"] if own else []), *([search(extra[0] if extra else req.query, original_site)] if original_site and (extra or not early) else []),
+                                                         *([search(f"{subject(req.query)} {'quotas limits' if w == 'limits' else w}", manual_site) for w in usual_for(req.role)[1][:1] if w != "pricing"] if own else []),
+                                                         *([search(f"{subject(req.query)} {w}", manual_site) for w in STANDING["security model"][1:]] if own and "security" in usual_for(req.role)[1] else []), *([search(extra[0] if extra else req.query, original_site)] if original_site and (extra or not early) else []),
                                                          # General knowledge: the encyclopedia is often missing from a web search.
                                                          *([search(req.query, "en.wikipedia.org")] if general else []),
                                                          # The person behind a description has an article of their own.
                                                          *([search(extra[0], "en.wikipedia.org")] if extra and not (req.role or req.source or req.account) and Fact(req.query).kind == "birth" else [])]]
         if early:
             also.append(early)
+        also += usual
         if also:
             await asyncio.wait(also, timeout=max(1, left() - 9.5))
         lists = [found, *(t.result() for t in also if t.done())]
@@ -781,8 +784,14 @@ class Engine:
         # Among those the publisher comes first, then the encyclopedia, then sites that copy either.
         final.sort(key=lambda k: (not holds(k), 0 if not holds(k) or OFFICIAL.search(site(k)) or own_site(req.query, [hits[k]]) else 1 if site(k).endswith("wikipedia.org") else 2))
         if own:
+            # What the maker says itself comes before what others say about it.
+            final.sort(key=lambda k: said_by(docs[k].url, own) if k in reasons and k not in unread | slow else 2)
             standing = lambda k: k not in unread | slow and same_owner(site(k), own) and standing_page(req.role, req.query, docs[k].url)
             final.sort(key=lambda k: (not standing(k), standing(k) and bool(urlsplit(docs[k].url).query)))
+            lead = {k: leads(req.role, req.query, docs[k].url, docs[k].title, docs[k].slices) for k in final if k not in unread | slow and said_by(docs[k].url, own) == 0}
+            # One page on the sizes is enough for an engineer; the quotas come right after it.
+            top = next((k for k in final if lead.get(k)), None) if "limits" in usual_for(req.role)[1] else better_lead(lead, [k for k in final if k in lead])
+            final.sort(key=lambda k: k != top)
         if own and not ranked:  # Gemini gave no order: the maker's own pages are the safest start.
             final.sort(key=lambda k: not (k not in unread | slow and same_owner(site(k), own)))
         # When the question names one document and a public register has it, that document is the first result.
@@ -885,6 +894,8 @@ class Engine:
                 picked = [*sure, told]
                 order = picked + [i for i in order if i not in set(picked)]
             bundle = (self._rows([slices[i] for i in sure], req.query) if sure else None) or self._bundle([slices[i] for i in picked], slices, BUNDLE_FOR_ROLE if "the reader's role is" in need else 0)
+        elif len(slices) > 1 and "the reader's role is" in need and sum(s.tokens for s in slices) <= BUNDLE_FOR_ROLE:
+            bundle = self._join(slices)  # A role comes with several questions, and a page this short answers them together.
         listing = 3 if bundle and "~" in bundle.slice_id else OUTLINE_MAX  # The rows asked for come first; the whole table is right below them.
         if len(slices) > listing:
             order = order[:listing]

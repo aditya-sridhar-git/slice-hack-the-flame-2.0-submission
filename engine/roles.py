@@ -8,7 +8,8 @@ from .clean import looks_like_instruction
 from .contracts import clip
 from .llm import Gemini, LLMUnavailable
 from .rank import terms
-from .slice import excerpt
+from .search import same_owner
+from .slice import excerpt, split_sentences
 
 _PLAN = {"type": "OBJECT", "properties": {"needs": {"type": "STRING"}, "searches": {"type": "ARRAY", "items": {"type": "STRING"}}}, "required": ["needs", "searches"]}
 _RESOLVED = {"type": "OBJECT", "properties": _PLAN["properties"] | {"site": {"type": "STRING"}}, "required": ["needs", "searches", "site"]}
@@ -30,18 +31,37 @@ def _order_schema(labels: list[str]) -> dict:
 
 # Used when Gemini is slow or off: what common roles look for, whatever the subject.
 COMMON = {
-    "financ account budget procure": ("What does it cost, on what terms, and what changes the bill?", ["pricing", "billing"]),
-    "engineer develop architect sre devops": ("What are the technical limits, requirements and behaviour?", ["limits", "technical specifications"]),
-    "securit ciso infosec": ("How is it protected, what are the risks, and how quickly are problems fixed?", ["security model", "security"]),
+    "financ account budget procure": ("What does it cost, how much is free each month, and what changes the bill?", ["pricing", "billing"]),
+    "engineer develop architect sre devops": ("How much memory, CPU and time can it use, and what are its other limits?", ["limits", "technical specifications"]),
+    "securit ciso infosec": ("How are customers kept apart, can they encrypt stored data with their own keys, and how fast are problems fixed?", ["security model", "security"]),
     "legal lawyer counsel complian privacy": ("What terms, duties and rules apply?", ["terms", "compliance"]),
     "sales market": ("What is offered, to whom, and how does it compare?", ["plans", "customers"]),
 }
+# What to look for in any product for these roles. No model is needed, so these searches start with the first one.
+STANDING = {"pricing": ["pricing free tier per month"], "limits": ["quotas limits", "memory and CPU limits"], "security model": ["security isolation", "encryption at rest customer managed keys"]}
 _PLAN_WORDS = re.compile(r"\b(?:paid|free|pro|enterprise|plans?|pricing|prices?|costs?|what is|an?|the|(?:launch|production|rollout|roll-out|readiness|go-live|pre-launch|architecture|vendor) (?:review|check|checklist|readiness|assessment|approval)|review)\b", re.I)
 
 
 def subject(query: str) -> str:
     """The query without words that belong to one role, such as "paid plan"."""
     return " ".join(_PLAN_WORDS.sub(" ", query).split()) or query
+
+
+def standing_searches(role: str | None, query: str) -> list[str]:
+    """The searches someone in finance, engineering or security needs whatever the product is."""
+    return [f"{subject(query)} {w}" for w in STANDING.get(next(iter(usual_for(role)[1]), ""), [])]
+
+
+_FORUM = re.compile(r"^(?:community|forums?|answers|discuss|repost|stackoverflow)\.|/(?:answers|questions|community|communities|forums?|discussions?)(?:/|$)", re.I)
+_NEWS = re.compile(r"^(?:blogs?|news|press)\.|/(?:blogs?|news|press|whats-new|announcements?)(?:/|$)", re.I)
+
+
+def said_by(url: str, own: str) -> int:
+    """0 for the maker's own pages, 1 for its blog and news, which tell what held that day, 2 for everybody else and for its users' forum."""
+    host, _, path = re.sub(r"^https?://", "", url.lower()).partition("/")
+    if not same_owner(host.split(":")[0], own) or _FORUM.search(host) or _FORUM.search(f"/{path}"):
+        return 2
+    return 1 if _NEWS.search(host) or _NEWS.search(f"/{path}") else 0
 
 
 def standing_page(role: str | None, query: str, url: str) -> bool:
@@ -57,6 +77,56 @@ _MONEY = re.compile(r"[$\u20ac\u00a3]\s?\d[\d.,]*")
 _HOW_TO = re.compile(r"\b(?:how to|increas\w+|request(?:ing)? (?:an?|higher|more)|view(?:ing)?|check(?:ing)?)\b", re.I)
 
 
+def free_amounts(text: str) -> int:
+    """How many lines say how much is free in each period: "First 2 million requests free per month"."""
+    return sum(1 for l in text.split("\n") if re.search(r"\bfree\b(?! to\b)", l, re.I) and re.search(r"\d|\b(?:one|two|five|ten) (?:million|thousand)\b", l) and re.search(r"(?:\bper |\beach |\bevery |\ba |/ ?)(?:month|day)\b|\bmonthly\b|\bdaily\b", l, re.I)
+               and not re.search(r"\b(?:feel|toll)[- ]free\b", l, re.I))
+
+
+_PROTECTIONS = {"apart": re.compile(r"\bisolat\w+|\bsandbox\w*|\bmicro-?VMs?\b|\bmulti-?tenan\w+", re.I),
+                "keys": re.compile(r"\bcustomer[- ]managed (?:\w+ )?keys?\b|\bCMEK\b|\b(?:your|their) own (?:\w+ )?keys?\b|\bBYOK\b", re.I),
+                "stored": re.compile(r"\bencrypt\w*\b.{0,80}\bat[- ]rest\b|\bat[- ]rest\b.{0,80}\bencrypt", re.I),
+                "fixes": re.compile(r"\bpatch(?:es|ed|ing)?\b|\bsecurity (?:updates?|fix(?:es)?)\b|\bvulnerabilit\w+", re.I)}
+_POINTER = re.compile(r"\b(?:see|refer to|learn more|more information|for details|for more)\b", re.I)
+
+
+def protections(text: str) -> set[str]:
+    """Which of the things a security reviewer always asks about a text states itself; a line that only points to another page does not count."""
+    said = [x for x in split_sentences(text.replace("\n", " \n")) if not _POINTER.search(x)]
+    return {k for k, p in _PROTECTIONS.items() if any(p.search(x) for x in said)}
+
+
+def sizes_table(text: str) -> bool:
+    """Whether a table says which memory goes with which number of CPUs."""
+    rows = [l for l in text.split("\n") if l.startswith("|")]
+    return sum(1 for l in rows if re.search(r"\bv?CPUs?\b", l) and re.search(r"\d\s*(?:[GM]i?B|Gi|Mi)\b", l)) >= 3
+
+
+def leads(role: str | None, query: str, url: str, title: str, slices: list) -> int:
+    """How much of what this role always asks one page of the product's own manual states; 0 for a page that should keep its place."""
+    words, wanted = usual_for(role)[1], set(re.findall(r"[a-z0-9]{3,}", subject(query).lower()))
+    path = re.sub(r"^https?://[^/]+/?|[?#].*$", "", url.lower())
+    if not (any(p in wanted for p in path.split("/")[:-1]) or wanted and wanted <= set(re.findall(r"[a-z0-9]{3,}", title.lower()))):
+        return 0  # About a sibling product, or about all of them.
+    if "limits" in words:
+        return int(any(sizes_table(s.content) for s in slices))
+    if "security" in words and re.search(r"secur|encrypt|protect|isolat|trust", f"{path} {title}", re.I):
+        said = set().union(*(protections(s.content.removeprefix(s.title)) for s in slices if not s.user)) if slices else set()
+        # "Encryption for Widgets - Acme Run" is about one part of Acme Run.
+        whole = bool(wanted & set(re.findall(r"[a-z0-9]{3,}", re.split(r"\s[-|\u00b7\u2013\u2014]\s", title.lower())[0])))
+        return 2 * len(said) + whole if len(said) > 1 else 0
+    return 0
+
+
+def better_lead(lead: dict, order: list):
+    """The page to put first because it states clearly more of what the role asks, or as much but about the whole product; None to keep the order."""
+    if not order:
+        return None
+    best, now = max(order, key=lambda k: (lead.get(k, 0), -order.index(k))), lead.get(order[0], 0)
+    gain = lead.get(best, 0) - now
+    return best if gain >= 3 or gain > 0 and lead[best] % 2 > now % 2 else None
+
+
 def figures(role: str | None, title: str, text: str, kind: str) -> int:
     """How many of the figures this role always needs a passage states: prices for finance, limits for an engineer."""
     words, body = usual_for(role)[1], text.removeprefix(title)
@@ -70,7 +140,48 @@ def figures(role: str | None, title: str, text: str, kind: str) -> int:
 
 def with_figures(role: str | None, slices: list, picked: list[int], order: list[int]) -> list[int]:
     """The chosen passages, with the ones that state the actual prices or limits first when the choice left them out."""
+    words = usual_for(role)[1]
+    if "security" in words:
+        return _with_protections(slices, picked, order)
     count = {i: figures(role, s.title, s.content, s.kind) for i, s in enumerate(slices) if not s.user}
+    if "pricing" in words:
+        return _with_free(slices, _with_rates(slices, count, picked, order), order, count)
+    return _with_rates(slices, count, picked, order)
+
+
+# What stands between two customers, and not only the word "sandbox".
+_BOUNDARY = re.compile(r"\bboundar(?:y|ies)\b|\bhypervisors?\b|\bvirtual machine\b|\bmicro-?VMs?\b|\bfrom\s+(?:each|every|one\s+an)\s*other\b|\b(?:other|between) (?:customers?|tenants?|accounts?)\b", re.I)
+
+
+def _with_protections(slices: list, picked: list[int], order: list[int]) -> list[int]:
+    """The best passage, then for each protection the page states the passage that says most about it."""
+    known = [i for i in dict.fromkeys([*picked, *order]) if not slices[i].user]
+    body = {i: slices[i].content.removeprefix(slices[i].title) for i in known}
+    states = {i: protections(body[i]) for i in known}
+
+    def weight(i: int, kind: str) -> int:
+        words = {m.lower()[:5] for m in _PROTECTIONS[kind].findall(body[i])}  # Sandbox, sandboxes and sandboxed are one word.
+        return len(words) + (3 * len({m.lower() for m in _BOUNDARY.findall(body[i])}) if kind == "apart" else 0)
+
+    best = [max(those, key=lambda i: (weight(i, kind), -known.index(i))) for kind in _PROTECTIONS if (those := [i for i in known if kind in states[i]])]
+    chosen = list(dict.fromkeys([*picked[:1], *best]))
+    return [*chosen, *(i for i in picked if i not in chosen)]
+
+
+def _with_free(slices: list, picked: list[int], order: list[int], count: dict[int, int]) -> list[int]:
+    """The prices, then how much of the same thing is free: often a few lines right above the price table."""
+    free = {i: n for i, s in enumerate(slices) if i in count and not re.search(r"\bexamples?\b", s.title, re.I) and (n := free_amounts(s.content.removeprefix(s.title)))}
+    place = {i: n for n, i in enumerate(order)}
+    fullest = lambda i: (-min(free[i], 4), place.get(i, len(order)), i)
+    prices = [i for i in picked[:3] if count.get(i, 0) and not re.search(r"\bexamples?\b", slices[i].title, re.I)]
+    near = sorted((i for i in free if i not in prices and any(slices[p].title.startswith(slices[i].title + " > ") or slices[p].title == slices[i].title for p in prices)), key=fullest)[:2]
+    if not near and not any(i in free for i in picked[:3]):
+        near = sorted(free, key=fullest)[:1]
+    first = [*(prices or picked[:1])]
+    return [*first, *(i for i in near if i not in first), *(i for i in picked if i not in first and i not in near)]
+
+
+def _with_rates(slices: list, count: dict[int, int], picked: list[int], order: list[int]) -> list[int]:
     enough = [i for i, n in count.items() if n >= 2]
     if not enough or sum(count.get(i, 0) >= 2 for i in picked[:3]) >= min(2, len(enough)):
         return picked
