@@ -219,7 +219,8 @@ def rows_asked(query: str, title: str, content: str) -> list[int]:
     asked = {_stem(w) for w in terms(query)} - {_stem(w) for w in terms(title)} - _FORM - {_stem(w) for w in terms(lines[top - 1])}
     asked = {w for w in asked if not w.isdigit() and not _WHEN.fullmatch(w)}
     cells = [[c.strip() for c in l.strip().strip("|").split("|")] for l in lines[top + 1:]]
-    figure = lambda c: bool(re.search(r"\d", c)) and not re.search(r"[a-z]{3}", c, re.I) and not re.fullmatch(r"(?:19|20)\d\d", c)  # A year is a column name.
+    # A year is a column name; "4 bytes" and "15 decimal digits precision" are figures with their unit.
+    figure = lambda c: bool(re.search(r"\d", c)) and (not re.search(r"[a-z]{3}", c, re.I) or bool(re.fullmatch(r"[~+\u2212-]?\d[\d,.]*(?: [a-z]+){1,3}", c))) and not re.fullmatch(r"(?:19|20)\d\d", c)
     names, data = [], []
     for row in cells:
         label = next((c for c in row if re.search(r"[a-z]{2}", c, re.I)), "")

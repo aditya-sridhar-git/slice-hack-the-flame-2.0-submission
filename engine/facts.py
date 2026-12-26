@@ -118,15 +118,15 @@ def product_of(query: str) -> str:
 
 def about_version(version: str, title: str, url: str) -> int:
     """How closely a page is about one version: 0 its own page, 1 a page on many versions, 2 a page on another version or a trial release."""
-    base = re.sub(r"\.0$", "", version)
+    base = re.sub(r"(?:\.0)+$", "", version)
     if re.search(r"\b(?:rc|beta|alpha|preview)[\s.-]?\d*\b", f"{title} {url.rsplit('/', 2)[-2:]}", re.I):
         return 2
     named = versions(title)
-    if not named and (m := re.search(r"(\d+)[_.-](\d+)(?:[_.-](\d+))?(?:\.\w+)?/?$", url)):
+    if not named and (m := re.search(r"(\d+)[_.-](\d+)(?:[_.-](\d+))?(?:[_-]released?)?(?:\.\w+)?/?$", url)):
         named = [".".join(p for p in m.groups() if p)]
     if not named:
         return 1
-    return 0 if any(re.sub(r"\.0$", "", n) == base or n == base for n in named) else 2
+    return 0 if any(re.sub(r"(?:\.0)+$", "", n) == base for n in named) else 2
 
 
 def reputable(host: str) -> bool:
@@ -218,6 +218,21 @@ def own_manual(version: str, url: str) -> str:
     base = re.sub(r"\.0$", "", version)
     m = re.search(rf"(?<=/)(?:\d+\.\d+(?:\.\d+)?|dev|main|master|latest|stable)(?=/(?:[^/?#]+/)*v?{re.escape(base)}(?:\.[a-z]+)?/?$)", url)
     return url[:m.start()] + base + url[m.end():] if m else url
+
+
+def edition_wanted(query: str, meant: str, there: list[int]) -> int | None:
+    """The year of the edition a question is about, among the years there are pages for: the newest, or the one before it.
+
+    `meant` is what the question was worked out to mean; a single year in it settles it."""
+    said = set(re.findall(r"(?<!\d)20\d\d(?!\d)", query)) or set(re.findall(r"(?<!\d)20\d\d(?!\d)", meant))
+    if len(said) == 1:
+        return int(next(iter(said)))
+    if said or not re.search(r"\b(?:newest|latest|most recent|last)\b", query, re.I):
+        return None
+    years = sorted(set(there), reverse=True)
+    if re.search(r"\b(?:edition|year|one|conference|meeting)\s+(?:just |right |immediately )?(?:before|prior to|preceding)\b|\b(?:previous|preceding|prior|second)\b", query, re.I):
+        return years[0] - 1 if years else None
+    return years[0] if years else None
 
 
 def same_page_of(version: str, urls: list[str], limit: int = 4) -> list[str]:

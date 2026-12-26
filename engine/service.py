@@ -15,7 +15,7 @@ from urllib.parse import urljoin, urlsplit
 
 from .clean import Block, Cleaned, clean_html, is_live_instruction, looks_like_instruction, split_sentences, squash
 from .contracts import Account, EngineError, FindRequest, InspectRequest, OpenRequest, add_warning, clip
-from .facts import Fact, about_version, birthplace, born_in, names_subject, one_version, own_manual, pages_for_version, product_of, reputable, same_edition, same_page_of, series_asked
+from .facts import Fact, edition_wanted, about_version, birthplace, born_in, names_subject, one_version, own_manual, pages_for_version, product_of, reputable, same_edition, same_page_of, series_asked
 from .fetch import Fetched, Fetcher
 from .llm import Gemini, LLMUnavailable
 from .rank import keyword_rank, merge, named_tables, rows_asked, rows_explained, subject_table, subject_tables, terms, vector_rank
@@ -24,7 +24,7 @@ from .caselaw import CaseLaw
 from .encyclopedia import Encyclopedia, people_named
 from .court import court_opinion
 from .filings import Filings, filing_title
-from .search import PREVIEW, english_edition, event_article, facts_pages, named_site, original_address, other_editions, price_pages, own_site, missing_parts, same_owner, tidy, Hit, Tavily, canonical, parse_site_results, site_search_url
+from .search import behind_the_scenes, is_preview, english_edition, event_article, facts_pages, named_site, original_address, other_editions, price_pages, own_site, missing_parts, same_owner, tidy, Hit, Tavily, canonical, parse_site_results, site_search_url
 from .standards import Standards, cited
 from .slice import Slice, excerpt, make_slices, tokens
 from .trust import written_date, OFFICIAL, outdated_notice, page_date, shingles, trust_score
@@ -151,7 +151,7 @@ def build_doc(page: Fetched) -> Doc:
             try:
                 text = json.dumps(json.loads(text), indent=1, ensure_ascii=False)
             except ValueError:
-                self.load_ahead([got.url])
+                pass
         warnings: list[dict] = []
         blocks = []
         for b in markdown_blocks(text):
@@ -465,6 +465,7 @@ class Engine:
                 k = canonical(h.url)
                 hits.setdefault(k, h)
                 base[k] = base.get(k, 0) + 1 / (8 + place) + (0.5 if hs is exact else 0)
+        searched = set(hits)  # Real pages, as opposed to addresses worked out below.
         guessed: list[str] = []
         if not (req.role or req.source or exact) and (standard := cited([h.title for h in found[:10]], [h.url for h in found[:10]])):
             k = canonical(standard.url)  # The results are about one numbered standard: its publisher has the original.
@@ -499,11 +500,15 @@ class Engine:
                 hits.setdefault(canonical(u), Hit(u))
                 base[canonical(u)] = max(base.get(canonical(u), 0), 0.2)
                 guessed.append(canonical(u))
-        if needs and not req.role:
+        if not req.role:
             # Pages seen for a closely related question count too: this year's file leads to last year's.
             asked = set(terms(req.query))
             related = [u for u, words in self.seen_urls.items() if len(asked & words) >= 0.6 * len(asked)]
-            for u in other_editions([*(hits[k].url for k in sorted(hits, key=lambda k: -base[k])[:14]), *related], " ".join(extra) if re.search(r"\b20\d\d\b", " ".join(extra)) else needs):
+            seen = [*(hits[k].url for k in sorted(hits, key=lambda k: -base[k])[:14]), *related]
+            meant = " ".join(extra) if re.search(r"\b20\d\d\b", " ".join(extra)) else needs
+            if not (about or req.source or re.search(r"\b20\d\d\b", meant)):  # No year was worked out: count from the newest edition there are pages for.
+                meant = str(edition_wanted(req.query, "", [int(y) for u in seen for y in re.findall(r"(?<!\d)20\d\d(?!\d)", u) if int(y) <= date.today().year]) or "")
+            for u in other_editions(seen, meant):
                 hits.setdefault(canonical(u), Hit(u))
                 base[canonical(u)] = max(base.get(canonical(u), 0), 0.2)
                 guessed.append(canonical(u))
@@ -600,7 +605,7 @@ class Engine:
             for k in order[:8]:
                 for href, text, _ in docs[k].cleaned.links if k in docs and docs[k].cleaned else []:
                     name, url = set(terms(text)), original_address(urljoin(docs[k].url, href)).split("#")[0]
-                    if len(name) >= 3 and name <= asked and same_owner(urlsplit(url).hostname or "", urlsplit(docs[k].url).hostname or "") and canonical(url) not in docs:
+                    if len(name) >= 3 and name <= asked and not behind_the_scenes(url) and same_owner(urlsplit(url).hostname or "", urlsplit(docs[k].url).hostname or "") and canonical(url) not in docs:
                         linked[url] = len(name)
             fresh = {canonical(u): (u, asyncio.create_task(self.load(u, None, 2.5, outside_help=False))) for u in sorted(linked, key=lambda u: -linked[u])[:3]}
             if fresh:
@@ -684,7 +689,7 @@ class Engine:
                 return await self.find(req, end, (swap(needs), [swap(x) for x in extra]))
         order = [k for k in order if not (k in translated and translated[k] in docs and translated[k] not in unread | slow)]
         order = [k for k in order if not (k in guessed and k in unread | slow and k in translated.values())]
-        order = [k for k in order if k in docs and not any(w["code"] == "not_found" for w in docs[k].warnings)]
+        order = [k for k in order if k in docs and not any(w["code"] == "not_found" for w in docs[k].warnings) and not behind_the_scenes(docs[k].url)]
         twin: set[tuple[str, str]] = set()  # /limits/ and /limits/index.md are one page.
         order = [k for k in order if not ((p := (site(k), re.sub(r"/index\.\w+$|/$", "", urlsplit(docs[k].url).path) + urlsplit(docs[k].url).query)) in twin or twin.add(p))]
         # A translated copy (/tw/lambda/pricing/, ?hl=es) of a page that is here too.
@@ -707,8 +712,8 @@ class Engine:
             if canonical(h.url) in dates:
                 dates[canonical(h.url)] = h.date
         path = lambda k: re.sub(r"(?:/index\.\w+)?/?$", "", urlsplit(docs[k].url).path)
-        live = {path(k) for k in order if not PREVIEW.search(site(k) + ".")}
-        order = [k for k in order if not (PREVIEW.search(site(k) + ".") and path(k) in live)]  # A preview copy of a page we have.
+        live = {path(k) for k in order if not is_preview(site(k))}
+        order = [k for k in order if not (is_preview(site(k)) and path(k) in live)]  # A preview copy of a page we have.
         if max_age:
             oldest = (date.today() - timedelta(days=max_age)).isoformat()
             order = [k for k in order if not dates[k] or dates[k] >= oldest]
@@ -759,7 +764,7 @@ class Engine:
         reasons = {order[i]: why for i, why in ranked}
         final = [order[i] for i, _ in ranked] + [k for k in order if k not in reasons]
         # An agent will read the first result, so it must be a page we could open; previews of a site come after the real one.
-        final.sort(key=lambda k: 1.5 * (k in unread) + (k in slow) + 2 * bool(PREVIEW.search(site(k) + ".")) + 4 * (k not in reasons))
+        final.sort(key=lambda k: 1.5 * (k in unread) + (k in slow) + 2 * is_preview(site(k)) + 4 * (k not in reasons))
         # A page that states the fact asked for, a birth date or the day of a release, comes before one that only talks about the subject.
         if about:
             self.version[req.query] = about
@@ -772,6 +777,8 @@ class Engine:
             theirs = lambda k: bool(publisher) and same_owner(site(k), publisher)
             close = {k: about_version(about, docs[k].title, docs[k].url) for k in final}
             foreign = lambda k: english_edition(docs[k].url) is not None and not re.match(r"/en\b", urlsplit(docs[k].url).path)
+            # The maker's own page on this very release, slow to arrive today: its title and address say what it is, and it will be there when it is opened.
+            gives |= {k for k in final if k in coming & searched and theirs(k) and close[k] == 0 and re.search(r"releas|announc|/news/|/blog|whats", docs[k].url, re.I)}
             final.sort(key=lambda k: (k not in gives, close[k] == 2, not theirs(k), foreign(k), close[k], own_manual(about, docs[k].url) != docs[k].url))
             # One page per title: the same release notes are kept in the documentation of every later version.
             titles: set[str] = set()
@@ -817,7 +824,9 @@ class Engine:
             file = lambda k: urlsplit(docs[k].url).path.rstrip("/").rsplit("/", 1)[-1].lower()
             wanted = side.search(req.query)  # "Short papers": then that volume is the one asked for.
             second = lambda k: wanted[1].lower() not in file(k) if wanted else bool(side.search(file(k)) or re.search(r"\bvolume (?:[2-9]|II+|two|three)\b", f"{docs[k].title} {docs[k].text[:1500]}", re.I))
-            final.sort(key=lambda k: (not volume(k), second(k)))
+            year = lambda k: next((int(y) for y in re.findall(r"(?<!\d)20\d\d(?!\d)", f"{urlsplit(docs[k].url).path} {docs[k].title}")), 0)
+            year_asked = edition_wanted(req.query, " ".join(extra), [y for k in final if volume(k) and (y := year(k))])
+            final.sort(key=lambda k: (not volume(k), year_asked is not None and year(k) != year_asked, second(k)))
         # Asked for a table, a page whose table has the subject's row comes before pages about the subject.
         holds = lambda k: k in row_in and (k in reasons or not ranked) and k not in unread | slow
         # Among those the publisher comes first, then the encyclopedia, then sites that copy either.

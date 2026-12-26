@@ -181,7 +181,15 @@ def same_owner(a: str, b: str) -> bool:
     return owner(a) == owner(b)
 
 
-PREVIEW = re.compile(r"(?:^|[.-])(?:preview|staging|stage|dev|test|beta|canary)\.", re.I)
+def is_preview(host: str) -> bool:
+    """A copy of a site that is still being worked on: preview.acme.com, docs-staging.acme.com. The ending does not count: go.dev is the real site of Go."""
+    return re.search(r"(?:^|[.-])(?:preview|staging|stage|dev|test|beta|canary)\.", host.rpartition(".")[0] + ".", re.I) is not None
+
+
+def behind_the_scenes(url: str) -> bool:
+    """A page of the encyclopedia that is not an article: the talk about one, somebody's drafts, the history of its edits."""
+    p = urlsplit(url)
+    return (p.hostname or "").endswith("wikipedia.org") and bool(re.match(r"/wiki/(?:(?:User|Wikipedia|WP|File|Template|Help|Category|Draft|Module|MediaWiki|Portal|Book)(?:[_ ]talk)?|Talk|Special):[^_\s]", unquote(p.path), re.I))
 
 
 PART = re.compile(r"^(.*?(?:[_-]|/page/|[?&](?:page|p|part)=))(\d{1,2})(/?)$")
