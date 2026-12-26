@@ -2,6 +2,14 @@
 
 Written 26 December 2026, evening. Branch: `aditya-40`.
 
+## Read this first: what is on `aaryan-40` (26 December, evening)
+
+- The code is `aniket-40` (30 of 40 on the board) plus fixes from Aaryan's earlier version. **This mix has not had a practice run.** The rest of this file is older and describes `aditya-40`.
+- Added: version questions count from their "as of" date and prefer the page with that version's release day; Wikipedia is searched for general facts; one result when a trustworthy first page states the answer; a page somebody is waiting for is no longer cancelled; no repeated disk search for `sniffio`.
+- Rehearsal with the benchmark's own questions on versions, roles and several steps, first result right: `aniket-40` 24 of 31, Aaryan's earlier version (commit `8d80904`) 27 of 31, this mix 13 of 16 (`aniket-40`: 11 of the same 16). The other 15 and the table and court questions still need a fair test: the Gemini keys ran out.
+- Run 12 (Aaryan's version before these fixes) scored 22 of 40. It is the separate Slice entry on the board.
+- Practice runs are done by Aditya only. Wait for the Gemini reset, about 13:30 IST on the 27th.
+
 ## The short version
 
 - We are building a search engine for AI agents for Hack the Flame 2.0. Theme: "Build a search engine for agents".
