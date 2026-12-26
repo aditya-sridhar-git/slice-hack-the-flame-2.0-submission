@@ -33,6 +33,7 @@ class Job:
     home: str  # words in the address or title of such a page
     needs: tuple[Need, ...]  # what the job checks first, the most important first
     no_code: tuple[Need, ...] = ()  # the same for a product that customers do not run their own programs on
+    weights: tuple[float, ...] = (1.0, 0.4, 0.3, 0.2)  # how much each fact counts for the first page; the one needed most usually outweighs any other
 
 
 # The pages of a maker's website that hold the facts about a product.
@@ -66,7 +67,8 @@ JOBS = (
              r"[^.\n]*\b(?:isolat|sandbox|separat|boundar|never shared|not shared)[^.\n]*\b(?:each|every|other|another|between|own|outside|prevent\w*|across|accounts?|customers?|tenants?)\b|\b(?:each|every|other|another|between|own|prevent\w*|across|customers?|tenants?)\b[^.\n]*\b(?:isolat|sandbox|separat|boundar|never shared|not shared)"),
         Need("how data is encrypted and whether customers can hold the keys", "encryption at rest customer managed keys", "encrypted encrypt encryption rest transit key keys KMS customer managed AES", r"\bencrypt"),
         Need("how fast weaknesses are fixed", "vulnerability patching security updates", "patch patches patched patching vulnerability vulnerabilities fix fixed hours days weekly updates released", r"\b(?:patch|vulnerab|security update|security fix)[\s\S]{0,400}?(?:\d+[ -]?(?:hours?|days?|weeks?)|\bwithin (?:hours|days)|\bweekly\b|\bdaily\b|\bautomatic)"),
-        Need("past breaches", "data breach security incident", "breach breached unauthorized access incident exposed attacker disclosed affected customers", _event("breach|unauthori[sz]ed|compromised|exposed|leaked|stole|security incident")))),
+        Need("past breaches", "data breach security incident", "breach breached unauthorized access incident exposed attacker disclosed affected customers", _event("breach|unauthori[sz]ed|compromised|exposed|leaked|stole|security incident"))),
+        weights=(1.0, 0.8, 0.3, 0.2)),  # Who holds the keys is asked as often as what separates customers.
     Job("legal lawyer attorney counsel complian privacy", "terms", "terms data retention compliance", r"terms|legal|privacy|compliance|dpa|trust", (
         Need("where data is stored and for how long", "data residency retention period", "data stored region location residency retention retained kept days deleted", r"\b(?:retain|retention|resid(?:es|ency)|stored in|deleted)\b"),
         Need("the limit of liability and the notice period", "terms of service liability termination notice", "liability liable exceed damages terminate termination notice days written", r"\bliab|\bnotice\b|\bterminat"),
@@ -80,7 +82,6 @@ JOBS = (
         Need("support hours and response times", "support response time hours", "support response time within hours business days priority severity", _TIME + r"|24/7"),
         Need("past outages", "outage incident history", "outage outages incident downtime disrupted degraded postmortem root cause", _event("outage|incident|downtime|disrupt|degraded")))),
 )
-WEIGHTS = (1.0, 0.4, 0.3, 0.2)  # The fact needed most counts for more than any one of the others.
 EXAMPLE = re.compile(r"\bexamples?\b", re.I)
 # A blog, a news page or the notes on a release say what held on their day; the manual and the price list say what holds now.
 DATED_POST = re.compile(r"^(?:blogs?|news|press)\.|/(?:blogs?|news|newsroom|press|press-releases?|whats-new|changelog|release-?notes|releases|announcements?|events?)(?:/|$)", re.I)
@@ -197,7 +198,7 @@ def guess(needs: list[Need], passages: list[Slice]) -> dict[int, list[int]]:
     return {f: [min(ps)] for f, ps in enumerate(candidates(needs, passages, 3, 3)) if ps and needs[f].proof}
 
 
-def by_facts(rows: dict[int, dict[int, float]], worth) -> list[tuple[int, list[int]]]:
+def by_facts(rows: dict[int, dict[int, float]], worth, weights: tuple[float, ...] = Job.weights) -> list[tuple[int, list[int]]]:
     """Which pages to list first, each with the facts it is there for.
 
     First the page that states the fact needed most and as many of the others as it can, then pages that add what is still missing.
@@ -205,7 +206,7 @@ def by_facts(rows: dict[int, dict[int, float]], worth) -> list[tuple[int, list[i
     left, out, missing = list(rows), [], {f for states in rows.values() for f in states}
     surest = {f: max(states.get(f, 0) for states in rows.values()) for f in missing}
     while left:
-        value = lambda page: sum(WEIGHTS[min(f, 3)] * well * worth(page, f) * (1 if f in missing else 0.1) for f, well in rows[page].items())
+        value = lambda page: sum(weights[min(f, 3)] * well * worth(page, f) * (1 if f in missing else 0.1) for f, well in rows[page].items())
         best = max(left, key=value)
         left.remove(best)
         out.append((best, sorted(rows[best], key=lambda f: (f not in missing, f))))

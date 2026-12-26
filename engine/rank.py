@@ -206,6 +206,28 @@ def rows_explained(query: str, tables: list[str], page: list[tuple[int, str, str
     return best
 
 
+_IDENTIFIER = re.compile(r"(?<![\w./-])(?:--?[a-z][\w-]{2,}|[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+|[a-z]+[a-z0-9]*(?:[A-Z][a-z0-9]+)+)(?![\w/])")
+
+
+def defines(query: str, passages: list[tuple[str, str]]) -> int | None:
+    """The passage that defines a setting or name the question gives: an entry that starts with it ("SETTINGS_MAX_FRAME_SIZE (0x05):"), or a section headed by it.
+
+    Other passages only use the name. Given (title, content) of each passage. Nothing when the page has no such entry, or the question names several."""
+    names = list(dict.fromkeys(_IDENTIFIER.findall(query)))
+    if len(names) != 1:
+        return None
+    name, best, most = re.escape(names[0]), None, 0
+    for i, (title, content) in enumerate(passages):
+        body = content.removeprefix(title)
+        entry = re.search(rf"(?:^|\n)[ \t>*`\u2022-]*{name}`?[ \t]*(?:\([^)\n]{{1,60}}\)[ \t]*)?(?::|\u2014|\u2013|\n|$)", body)
+        score = 2 * bool(entry) + 3 * bool(re.fullmatch(rf"[\d.\s`]*{name}\b.{{0,40}}", title.split(" > ")[-1]))
+        if entry and re.search(r"\b(?:default|initial|valid|allowed|maximum|minimum|specif\w+|indicat\w+|controls?|sets?|determines?)\b", body[entry.end():entry.end() + 700], re.I):
+            score += 2
+        if score > most:
+            best, most = i, score
+    return best if most >= 3 else None
+
+
 def rows_asked(query: str, title: str, content: str) -> list[int]:
     """The lines of a table that the question names, by their number below the column names. Empty when that is not clear.
 

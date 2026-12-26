@@ -142,6 +142,10 @@ def original_address(url: str) -> str:
     # The raw text copy a manual keeps beside each page: the page itself is the one to cite.
     url = re.sub(r"/index\.md$", "/", url)
     url = re.sub(r"^(https://docs\.aws\.amazon\.com/.+)\.md$", r"\1.html", re.sub(r"^(https://(?:docs\.)?cloud\.google\.com/.+)\.md\.txt$", r"\1", url))
+    # A registry is one page of tables; its text, XML and CSV files are copies of it for programs.
+    url = re.sub(r"^(https?://www\.iana\.org/assignments/[^/?#]+)/[^/?#]+\.(?:txt|xml|xhtml|csv)$", r"\1", url)
+    # "en.wikipedia.org/wiki/de:Name" leads to the German edition.
+    url = re.sub(r"^https?://[a-z]{2,3}\.(?:m\.)?wikipedia\.org/wiki/([a-z]{2}):(?=[^_\s])", r"https://\1.wikipedia.org/wiki/", url)
     p = urlsplit(url)
     if "@" in p.netloc:  # Somebody's name and password in a link are not ours to use or pass on.
         p = p._replace(netloc=p.netloc.rpartition("@")[2])
@@ -187,6 +191,16 @@ def page_behind(url: str) -> str | None:
     if not p.path.lower().endswith(".md") or re.search(r"(?:^|\.)(?:github|githubusercontent|gitlab|bitbucket|codeberg|huggingface|sourceforge)\.|(?:^|\.)git\b", p.netloc.lower()) or re.search(r"/(?:blob|raw|tree|src)/", p.path):
         return None
     return urlunsplit((p.scheme, p.netloc, re.sub(r"(?<=/)index$", "", p.path[:-3], flags=re.I), "", ""))
+
+
+_SOCIAL = re.compile(r"(?:^|\.)(?:instagram|facebook|tiktok|pinterest|quora|threads|snapchat|scribd|slideshare|answers|brainly|coursehero)\.(?:com|net|in)$|(?:^|\.)(?:pinterest\.[a-z.]+|x\.com|twitter\.com|vk\.com)$", re.I)
+
+
+def poor_source(url: str, title: str = "") -> bool:
+    """A post, an upload or raw data for programs: seldom what a reader can cite while an ordinary page says the same."""
+    p = urlsplit(url)
+    host = p.hostname or ""
+    return bool(_SOCIAL.search(host) or re.match(r"(?:api|cdn|static|raw)\.", host) and not re.search(r"(?:docs?|reference|help|guide)", f"{p.path} {title}", re.I))
 
 
 def same_owner(a: str, b: str) -> bool:

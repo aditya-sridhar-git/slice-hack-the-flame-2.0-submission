@@ -15,17 +15,17 @@ from urllib.parse import urljoin, urlsplit
 
 from .clean import Block, Cleaned, clean_html, is_live_instruction, looks_like_instruction, split_sentences, squash
 from .contracts import Account, EngineError, FindRequest, InspectRequest, OpenRequest, add_warning, clip
-from .facts import Fact, about_version, birthplace, born_in, names_subject, one_version, pages_for_version, product_of, reputable, same_edition, same_page_of, series_asked
+from .facts import edition_wanted, Fact, about_version, birthplace, born_in, names_subject, one_version, pages_for_version, product_of, reputable, same_edition, same_page_of, series_asked
 from .fetch import Fetched, Fetcher
 from .llm import Gemini, LLMUnavailable
 from .needs import TOLD_BY_OTHERS, Need, by_facts, candidates, guess, is_maker, job_of, maker_hosts, names_a_product, other_edition, siblings, source_worth, standard_needs
-from .rank import keyword_rank, merge, named_tables, rows_asked, rows_explained, subject_table, subject_tables, terms, vector_rank
+from .rank import defines, keyword_rank, merge, named_tables, rows_asked, rows_explained, subject_table, subject_tables, terms, vector_rank
 from .roles import Roles, standing_page, subject, usual_for, with_figures
 from .caselaw import CaseLaw
 from .encyclopedia import Encyclopedia, people_named
 from .court import court_opinion
 from .filings import Filings, filing_title
-from .search import english_edition, event_article, facts_pages, is_preview, named_site, original_address, other_editions, page_behind, price_pages, own_site, missing_parts, same_owner, tidy, Hit, Tavily, canonical, parse_site_results, site_search_url
+from .search import english_edition, event_article, facts_pages, is_preview, named_site, original_address, other_editions, owner_of, page_behind, poor_source, price_pages, own_site, missing_parts, same_owner, tidy, Hit, Tavily, canonical, parse_site_results, site_search_url
 from .standards import Standards, cited
 from .slice import Slice, excerpt, focus, make_slices, tokens
 from .trust import written_date, OFFICIAL, outdated_notice, page_date, shingles, trust_score
@@ -133,6 +133,10 @@ def article_address(page: Fetched) -> str:
         says = urlsplit(h[1])
         if host.endswith(".wikipedia.org") and says.hostname == host:
             return original_address(h[1])
+        # A trial copy that a site shows to some visitors: /s/server-side-test/variant-b/run/pricing/ says it is /run/pricing/.
+        if says.hostname == host and says.scheme == "https" and len(says.path.strip("/")) > 1 and re.search(r"/[^/]*(?:server-side-test|ab-?test|experiment|variant)[^/]*/", urlsplit(page.url).path, re.I) \
+                and not re.search(r"test|experiment|variant", says.path, re.I):
+            return h[1]
     return page.url
 
 
@@ -400,7 +404,7 @@ class Engine:
             places = {} if req.source else await self.roles.whereabouts(req.query)
             sites, page = places.get("sites") or maker_hosts(req.query, await first), job_of(req.role).page
             known = [u for u in places.get(page, []) if page == "prices" or u.split("#")[0] not in {p.split("#")[0] for p in places.get("prices", [])}]
-            facts = list(standard_needs(req.role, places.get("runs_code", True))) if sites or req.source and re.search(r"[A-Z]", req.query) else []
+            facts = list(standard_needs(req.role, places.get("runs_code", True))) if sites or (req.source or not places) and re.search(r"[A-Z]", req.query) else []  # No answer at all is not "no such product".
         if facts:
             needs, extra = "; ".join(n.fact for n in facts), [f"{self.roles.name(req.query)} {n.search}" for n in facts]
         else:
@@ -811,7 +815,7 @@ class Engine:
         marks.append(("ordered", left()))
         log.info("find timing %s ranked=%d", " ".join(f"{b[0]}={a[1] - b[1]:.1f}s" for a, b in zip(marks, marks[1:])), len(ranked))
         reasons = {order[i]: why for i, why, _ in ranked}
-        listed = by_facts({i: well[i] for i in rated}, lambda i, f: worth(order[i], f))
+        listed = by_facts({i: well[i] for i in rated}, lambda i, f: worth(order[i], f), *([job_of(req.role).weights] if checks else []))
         for i, there_for in listed:
             if plainly := [facts[f].fact for f in there_for if well[i][f] >= 0.25]:
                 reasons[order[i]] = "States " + "; ".join(plainly)
@@ -873,7 +877,10 @@ class Engine:
             named_in = lambda k: not short or any(re.search(rf"(?<![a-z]){a}(?![a-z])", f"{docs[k].title} {hits[k].title} {urlsplit(docs[k].url).path.rsplit('/', 1)[-1]}", re.I) for a in short)
             volume = lambda k: k not in unread and named_in(k) and bool(re.search(r"\bproceedings of the\b|\bannual meeting of the\b", f"{docs[k].title} {hits[k].title} {hits[k].snippet} {docs[k].text[:4000]}", re.I)) and (k in slow and docs[k].url.lower().endswith(".pdf") or k not in slow and re.search(r"\bmessage from the\b.{0,30}\bchairs?\b", docs[k].text[:60000], re.I | re.S) is not None)
             second = lambda k: bool(re.search(r"\bvolume (?:[2-9]|II+|two|three)\b", f"{docs[k].title} {docs[k].text[:1500]}", re.I))  # Side volumes come after the main one.
-            final.sort(key=lambda k: (not volume(k), second(k)))
+            year = lambda k: next((int(y) for y in re.findall(r"(?<!\d)20\d\d(?!\d)", f"{urlsplit(docs[k].url).path} {docs[k].title}")), 0)
+            volumes = [k for k in final if volume(k)]
+            wanted_year = edition_wanted(req.query, " ".join(extra), [y for k in volumes if (y := year(k))])
+            final.sort(key=lambda k: (not volume(k), wanted_year is not None and year(k) != wanted_year, second(k)))
         # Asked for a table, a page whose table has the subject's row comes before pages about the subject.
         holds = lambda k: k in row_in and (k in reasons or not ranked) and k not in unread | slow
         # Among those the publisher comes first, then the encyclopedia, then sites that copy either.
@@ -885,6 +892,10 @@ class Engine:
             final.sort(key=lambda k: not (k not in unread | slow and same_owner(site(k), own)))
         # When the question names one document and a public register has it, that document is the first result.
         final.sort(key=lambda k: k not in exact_keys[:1])
+        if not req.source and not req.account:  # A post or raw data, and another language's encyclopedia, come after ordinary pages.
+            named_there = lambda k: (owner_of(site(k)).split(".")[0]) in terms(req.query)
+            final.sort(key=lambda k: k not in exact_keys[:1] and not named_there(k) and (poor_source(docs[k].url, docs[k].title)
+                       or req.query.isascii() and (site(k).endswith(".wikipedia.org") and not re.match(r"(?:www|en|simple)\.", site(k)) or bool(facts) and english_edition(docs[k].url) is not None and not re.match(r"/en\b", urlsplit(docs[k].url).path))))
         # Paid lists that copy each other go last, but stay listed.
         final.sort(key=lambda k: trust[k][0] < 0.4 and "earns from its links" in trust[k][1])
 
@@ -996,6 +1007,10 @@ class Engine:
             if fact and best_ and not fact.states(slices[best_[0]].content) and (i := fact.passage(slices, order)) is not None:
                 picked = [i, *(j for j in picked if j != i)]  # The passage that states the fact asked for.
             order = picked + [i for i in order if i not in set(picked)]
+            # The entry that defines the setting the question names, and not a passage that only uses it.
+            if not sure and not wanted and (told := defines(req.query, [("", "") if s.user else (s.title, s.content) for s in slices])) is not None:
+                picked = [told, *(i for i in picked if i != told)]
+                order = picked + [i for i in order if i not in set(picked)]
             # A section headed with the very thing asked about belongs in the answer, beside sections on its siblings.
             asked = set(terms(req.query))
             own = [i for i in top if (h := set(terms(slices[i].title.split(" > ")[-1]))) and " > " in slices[i].title and h <= asked]

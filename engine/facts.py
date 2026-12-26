@@ -213,6 +213,21 @@ def pages_for_version(query: str, urls: list[str], limit: int = 2) -> list[str]:
     return [u for u in dict.fromkeys(out) if u not in urls][:limit]
 
 
+def edition_wanted(query: str, meant: str, there: list[int]) -> int | None:
+    """The year of the edition a question is about, among the years there are pages for: the newest, or the one before it.
+
+    `meant` is what the question was worked out to mean; a single year in it settles it."""
+    said = set(re.findall(r"(?<!\d)20\d\d(?!\d)", query)) or set(re.findall(r"(?<!\d)20\d\d(?!\d)", meant))
+    if len(said) == 1:
+        return int(next(iter(said)))
+    if said or not re.search(r"\b(?:newest|latest|most recent|last)\b", query, re.I):
+        return None
+    years = sorted(set(there), reverse=True)
+    if re.search(r"\b(?:edition|year|one|conference|meeting)\s+(?:just |right |immediately )?(?:before|prior to|preceding)\b|\b(?:previous|preceding|prior|second)\b", query, re.I):
+        return years[0] - 1 if years else None
+    return years[0] if years else None
+
+
 def same_page_of(version: str, urls: list[str], limit: int = 4) -> list[str]:
     """The address of this version's own page, from the address of another version's: /blog/go1.23 -> /blog/go1.24, /3_49_0.html -> /3_50_0.html."""
     part = version.split(".")
