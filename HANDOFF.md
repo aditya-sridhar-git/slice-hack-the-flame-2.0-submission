@@ -1,19 +1,19 @@
 # Handoff: where we are and how to continue
 
-Written 26 December 2026, about 14:30 IST. Branch: `search-engine-20`.
+Written 26 December 2026, evening. Branch: `aditya-40`.
 
 ## The short version
 
 - We are building a search engine for AI agents for Hack the Flame 2.0. Theme: "Build a search engine for agents".
 - The engine works end to end. It answers three calls: `find` (which pages), `inspect` (which parts of a page), `open` (the exact text).
-- Best practice score so far: **11 of 14** (run 7). The latest, run 8, scored **10 of 14**.
-- The code on this branch is the run 8 version. It fixed one task and broke two others, very likely because of how page reading is queued (see "Do this next").
+- Best practice score so far: **25 of 40** (run 11), first on the practice board at that time.
+- The code on this branch is newer than run 11: it also has Aaryan's `aaryan-20` commit and the Gemini changes below. It has **not** had a practice run yet.
 - The one-time **final run has not been used**. Only start it when the whole team agrees.
 
 ## Rules we agreed
 
 - Practice mode only until we all agree to do the final. It can be done once.
-- Practice runs used: **8**. The benchmark page now says 50 practice runs and one final, shared by "the same team name and IP address", with 10 submissions an hour and 3 a minute. There are now 20 practice tasks; runs 1 to 8 were scored on fewer.
+- Practice runs used: **11** (39 left). The benchmark page now says 50 practice runs and one final, shared by "the same team name and IP address", with 10 submissions an hour and 3 a minute. There are now 40 practice tasks; earlier runs were scored on fewer.
 - Only use a run after a real fix, with the tests and the local check passing.
 - Never hard-code practice answers, URLs or roles. The final uses hidden tasks.
 - We do not use the Produck plugin.
@@ -27,7 +27,7 @@ Dates: finals open 26 Dec 18:00 IST, deadline 27 Dec 17:00 IST. Our own plan: fe
 Needs Python 3.12+, [uv](https://docs.astral.sh/uv/), Node, and Git Bash on Windows.
 
 ```sh
-git switch search-engine-20
+git switch aditya-40
 uv sync
 cp .env.example .env      # then fill in the keys; get them privately, not through git
 ```
@@ -92,33 +92,41 @@ Pages and vectors are kept in memory only. Nothing is indexed ahead of time. The
 | 6 | 6 of 14 (interrupted and resumed) | 1,535 |
 | 7 | **11 of 14** | 3,245 |
 | 8 | 10 of 14 | 3,870 |
+| 9 (`aaryan-20`) | 16 of 20 | 4,695 |
+| 10 | 22 of 40 | 2,567 |
+| 11 | **25 of 40** | 2,508 |
 
-After run 7 we were first on the practice board.
+## What failed in run 11
 
-## What failed in run 8
-
-| Task | What we saw | Confidence |
+| Task | What we saw | Since then |
 | --- | --- | --- |
-| A1-07 Boeing | The right filing came first, but `inspect` on it timed out after 13 s | Seen in the trace |
-| B9-1 mobile kitchen roles | Searches took 16 to 19 s and Gemini had no time to order the results by role | Seen in the trace |
-| A5-07 ACL papers | The 2026 file came first. The 2025 one did not: that search also ran out of time. It works locally in a small group of four questions | Seen in the trace |
-| B9-2 Cloudflare | Finance gave the $5 minimum but not the $0.30 per extra million: the passage took a section's introduction and left out its price table. Engineering and security had their facts | Seen in the trace |
+| A1-07 Boeing | Right filing, but the restated 2017 table was opened | Fixed: the year asked for decides between tables |
+| A7-13 Athens, A1-22 Croatia, A1-20 Barcelona, A1-21 Sydney | A page about one country came before the full table, or the page opened at the wrong part | Athens fixed locally; Barcelona and Sydney vary between tries; Croatia still wrong |
+| A1-19 Michigan census | City rankings opened instead of state rankings | The choice between tables is fixed, but the right page often does not come first |
+| A1-18 Saskatchewan | Right table first, but two extra pages made the reply too long | Not fixed |
+| A5-07 ACL, A5-12 Go, A5-14 SQLite, B9-1, B9-2, H-MH-04, H-MH-07, H-MH-09 | Not traced fully | Open |
+
+## What changed after run 8
+
+- **Hidden text:** black text on a see-through background was taken for invisible, which threw away most of Microsoft's filing (8 passages instead of 448). Fixed in `clean.py`.
+- **Tables:** `named_tables` in `rank.py` picks a table asked for by name without using Gemini. Long tables are cut into parts that keep their column names.
+- **Pages:** the English edition of a translated page, the live article behind Wikipedia mirrors, and links named by the question's own words. Question-and-answer test sets are left out of the results.
+- **Fewer Gemini requests:** ranking also chooses the passage in the first page, and the question and passages share one embedding request. In a side-by-side test of 10 searches, 41 requests instead of 55.
+- **Slow models:** a backup request now goes to another model, never to the one that is already hanging.
+- **From `aaryan-20`:** a second download when a page stalls, a time limit on `inspect`, shorter rests after 503, waiting for a key that is back soon, the best four passages together when Gemini gives no order, 40 pages judged on a site search, and clearer wording for "the edition before".
 
 ## Do this next
 
-1. **Done: Boeing's timeout.** It was the download, not the worker queue: the run 8 trace says "The page took too long to load.", which only the download limit produces. `find` gave up on the filing and threw the download away, then `inspect` started from zero. Now all calls share one download per page, and it carries on when a call gives up (`_read` in `service.py`).
-   - Replayed on Aaryan's computer, `find` took 3.2 s (median) instead of about 13 s, and the Boeing `inspect` 1.0 s. Most of that gain is probably the faster computer and network, so do runs, above all the final, from there.
-   - The worker pool was left as it is: with 12 searches at once the median wait was 0.0 s.
-2. **Done: a section's table comes with its introduction** (`_bundle` in `service.py`). The live Cloudflare page now gives finance both the $5 and the $0.30.
-3. **Done: fewer wasted Gemini requests.** Many of the 429 errors are a **daily** limit, not a short one. Each key gets 1,000 embedded texts a day (every text in a batch counts), and most larger models allow 20 requests a day. A used-up key now rests until Google says it is back, and pages of 18 passages or fewer no longer use embeddings unless Gemini fails to order them.
-4. **Mind the reset time.** On 26 December at 14:23 IST all three keys were out of embeddings until about 13:30 IST on the 27th. Do the final run after that reset, and do no heavy local testing between the reset and the run.
-5. Use run 9.
+1. Test the ACL question with and without the "count back only if" wording in `resolve` (`roles.py`): it got worse in one test after the merge, cause unknown.
+2. Return fewer extra pages when the first one already answers the question.
+3. Use run 12.
+4. **Mind the reset time.** Daily Gemini limits come back at about 13:30 IST on the 27th. Do the final after that, with no heavy testing in between.
 
 Known weak spots for the hidden tasks:
 
 - `bench/blind.py`, 18 new questions over the blocker kinds: 17 right, all 17 first. The miss needed two unnamed steps (inventor, then college, then founding year).
 - Unseen wording: on a fresh batch of 13 made-up attack, login and outdated pages, the engine got 9 right first time. All 30 cases pass now, but only because they were then fixed.
-- Blind questions: the last run had a good answer in the top three for 11 of 12, and first for 10. The miss was the GitHub Team plan price for a finance role. Rerun on the 26th without embeddings: 11 of 12, all 11 first; the miss was GitHub Team plan for a security role.
+- Blind questions: the last run had a good answer in the top three for 11 of 12, and first for 10. The miss was the GitHub Team plan price for a finance role. Rerun on the 26th without embeddings: 11 of 12, all 11 first; the miss was GitHub Team plan for a security role. Neither has been rerun since the changes on this branch.
 - The built-in role hints in `roles.py` (`COMMON`) cover finance, engineering and security, which are also practice roles. They are worded generally, but keep an eye on over-tuning.
 
 ## Not started

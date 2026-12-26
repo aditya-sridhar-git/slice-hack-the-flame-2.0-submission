@@ -10,7 +10,8 @@ from .contracts import clip
 
 TARGET = 300  # tokens in a text slice
 WHOLE_PAGE = 450  # a page this small is already the right piece
-TABLE_MAX = 900
+TABLE_MAX = 900  # a table up to this size stays whole
+TABLE_PART = 400  # a longer one is cut into parts of this size, each with the column names
 
 
 def tokens(text: str) -> int:
@@ -49,12 +50,44 @@ def _pieces(text: str) -> list[str]:
     return out + ([cur] if cur else [])
 
 
+def _statement(rows: list[list[str]]) -> str:
+    """What an untitled financial table is, judged by the lines only that statement has."""
+    first = " | ".join(next((c for c in r if c), "").lower() for r in rows)
+    has = lambda *w: all(x in first for x in w)
+    if has("total assets", "total liabilities") or has("total current assets", "total current liabilities"):
+        return "Balance sheets"
+    if has("operating", "investing", "financing") and "net cash" in first:
+        return "Cash flows statements"
+    if has("net income", "per share") and ("revenue" in first or "sales" in first):
+        return "Income statements"
+    return ""
+
+
+def excerpt(text: str, query_terms: set[str], size: int) -> str:
+    """The start of a passage. For a table, its column names and the rows about the question, wherever they are."""
+    if len(text) <= size:
+        return text
+    lines = text.split("\n")
+    top = next((i for i, l in enumerate(lines) if re.match(r"\|(?: --- \|)+", l)), None)
+    if top is None:
+        return clip(text, size)
+    hit = lambda l: len(query_terms & set(re.findall(r"[a-z0-9]+", l.lower())))
+    head, body = lines[:top + 1], lines[top + 1:]
+    best = sorted(range(len(body)), key=lambda i: (-hit(body[i]), i))
+    keep, used = [], sum(map(len, head))
+    for i in best:
+        if used + len(body[i]) > size and keep:
+            break
+        keep.append(i); used += len(body[i]) + 1
+    return clip("\n".join(head + [body[i] for i in sorted(keep)]), size)
+
+
 def _caption(before: list[str]) -> str:
     """The name of an untitled table: the last short lines above it, such as "Consolidated Balance Sheets"."""
     lines = [l.strip() for l in "\n".join(before[-4:]).split("\n")][-4:]
     out: list[str] = []
     for l in reversed(lines):
-        if re.fullmatch(r"\(.*\)|[\d\s.|-]*|table of contents", l, re.I):
+        if re.fullmatch(r"\(.*\)|[\d\s.|-]*|table of contents|\[?edit\]?|edit links|from wikipedia, .*", l, re.I):
             continue
         if len(l) > 110 or l.endswith((".", ";")):
             break
@@ -97,9 +130,13 @@ def make_slices(blocks: list[Block], page_title: str = "") -> list[Slice]:
             head, body = _rows(b.rows)
             label = b.text if b.text != "Table" else _caption(buf)
             flush()
+            known = " ".join([label, *(h for _, h in path[-2:])]).lower()
+            if (name := _statement(b.rows)) and name.split()[0].lower() not in known:
+                label = f"{label}, {name}" if label else name
             part: list[str] = []
+            most = TABLE_MAX if tokens("\n".join([head, *body])) <= TABLE_MAX else max(TABLE_PART, tokens(head) * 3)
             for line in body:
-                if part and tokens("\n".join([head, *part, line])) > TABLE_MAX:
+                if part and tokens("\n".join([head, *part, line])) > most:
                     add("table", "\n".join([head, *part]), b.user, label)
                     part = []
                 part.append(line)

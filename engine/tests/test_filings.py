@@ -45,3 +45,30 @@ def test_statement_table_is_captioned_and_compact():
     table = next(s for s in make_slices(clean_html(html).blocks, "Doc") if s.kind == "table")
     assert "Acme and Subsidiaries, Consolidated Balance Sheets" in table.title
     assert "| Inventories | $ 5,409 | $ 5,209 |" in table.content and "| (in millions) | 2018 | 2017 |" in table.content
+
+
+FOLDER = "https://www.sec.gov/Archives/edgar/data/9/9242/"
+BIG = {
+    "https://www.sec.gov/files/company_tickers.json": {"0": {"cik_str": 9, "ticker": "BLX", "title": "BLUE LANTERN EXCHANGE CORP"}, "1": {"cik_str": 5, "ticker": "TGT", "title": "TARGET CORP"}},
+    "https://data.sec.gov/submissions/CIK0000000009.json": {"name": "BLUE LANTERN EXCHANGE CORP", "filings": {"files": [], "recent": {
+        "form": ["10-K"], "reportDate": ["2023-12-31"], "filingDate": ["2024-02-26"], "accessionNumber": ["9-24-2"], "primaryDocument": ["main.htm"]}}}}
+
+
+class WithIndex(Fake):
+    async def get(self, url, seconds=8, account=None, is_wall=None):
+        from engine.fetch import Fetched
+        if url.endswith("-index.htm"):
+            return Fetched(url, 200, "text/html", '<table><tr><td>1</td><td><a href="/ix?doc=/x/main.htm">main.htm</a></td><td>10-K</td></tr>'
+                           '<tr><td>9</td><td><a href="/Archives/edgar/data/9/9242/main_d2.htm">main_d2.htm</a></td><td scope="row">EX-13</td></tr></table>')
+        return await super().get(url, seconds)
+
+
+async def test_annual_report_by_ticker_leads_to_the_statements_exhibit():
+    hits = await Filings(WithIndex(BIG)).find("BLX's 2023 annual report Consolidated Balance Sheet deferred taxes December 31, 2023", 5)
+    assert [h.url for h in hits] == [FOLDER + "main_d2.htm", FOLDER + "main.htm"]
+
+
+async def test_possessive_names_and_plain_words():
+    f = Filings(WithIndex(BIG))
+    assert (await f.find("Blue Lantern Exchange’s FY2023 Balance Sheets goodwill", 5))[-1].url == FOLDER + "main.htm"
+    assert await f.find("how to target balance sheet errors in 2023", 5) == []

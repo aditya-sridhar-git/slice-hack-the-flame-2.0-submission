@@ -11,6 +11,8 @@ from .trust import written_date
 FORM = re.compile(r"\b(?:form\s+)?(10-K|10-Q|20-F|8-K)\b", re.I)
 _DATE = r"([A-Z][a-z]+\s+\d{1,2},?\s+\d{4})"
 TICKERS = "https://www.sec.gov/files/company_tickers.json"
+ANNUAL = re.compile(r"\bannual report\b|\b(?:consolidated )?balance sheets?\b|\b(?:income|cash flow) statements?\b|\bconsolidated statements?\b", re.I)
+EXHIBIT = re.compile(r"<tr[^>]*>(?:(?!</tr>).)*?href=\"([^\"]+\.html?)\"(?:(?!</tr>).)*?<td[^>]*>\s*EX-13[^<]*</td>", re.I | re.S)
 SUFFIX = {"inc", "corp", "corporation", "co", "company", "companies", "ltd", "plc", "llc", "the", "group", "holdings", "wholesale", "new", "de", "com"}
 
 
@@ -37,6 +39,7 @@ class Filings:
     def __init__(self, fetcher):
         self.fetcher = fetcher
         self.companies: list[tuple[list[str], int]] = []
+        self.tickers: dict[str, int] = {}
 
     async def _json(self, url: str, seconds: float):
         page = await self.fetcher.get(url, seconds)
@@ -46,19 +49,29 @@ class Filings:
         """Load the company list before the first question, so a lookup is one small request."""
         data = await self._json(TICKERS, 15)
         self.companies = [(_words(c["title"]), c["cik_str"]) for c in (data or {}).values()]
+        self.tickers = {c["ticker"].upper(): c["cik_str"] for c in reversed(list((data or {}).values())) if len(c.get("ticker", "")) >= 3}
 
     async def find(self, query: str, seconds: float) -> list[Hit]:
         """The filing a question names: company, form and fiscal year or period end date."""
         form = FORM.search(query)
-        if not form or seconds < 1:
+        # "Annual report" and "balance sheets" mean a 10-K too, if the question also gives a year.
+        kind = form[1].upper() if form else "10-K" if ANNUAL.search(query) and re.search(r"\b(?:FY\s*)?(?:19|20)\d\d\b", query, re.I) else ""
+        if not kind or seconds < 1:
             return []
         end = time.monotonic() + seconds
         if not self.companies:
             await self.prepare()
-        asked = re.findall(r"[a-z0-9]+", query.lower().replace("'", ""))
-        spans = lambda ws: ws and any(asked[i:i + len(ws)] == ws for i in range(len(asked)))
+        plain = query.lower().replace("\u2019", "'")
+        # "Lowe's" is a name, "Microsoft's" is not: try both readings.
+        readings = [re.findall(r"[a-z0-9]+", t) for t in (plain.replace("'", ""), re.sub(r"'s?\b", "", plain))]
+        spans = lambda ws: ws and any(asked[i:i + len(ws)] == ws for asked in readings for i in range(len(asked)))
         # The list is ordered by company size, so the first of the longest names is the likeliest one.
         match = max((c for c in self.companies if spans(c[0])), key=lambda c: len(c[0]), default=None)
+        if not match or not form and len(match[0]) == 1 and not re.search(rf"\b{match[0][0].capitalize()}", query):  # A word such as "target" is not a company here.
+            match = None
+        named = next((t for t in re.findall(r"\b[A-Z]{3,5}\b", query) if t in self.tickers and t not in {"FORM", "USD", "SEC", "GAAP", "INC", "ALL", "NET", "CASH"}), None)
+        if named and (not match or len(match[0]) == 1 and match[0][0].upper() != named):  # IBM is listed under its full name.
+            match = match or ([named.lower()], self.tickers[named])
         if not match:
             return []
         dates = {d for m in re.finditer(r"[A-Z][a-z]+ \d{1,2},? \d{4}", query) if (d := written_date(m[0]))}
@@ -68,17 +81,31 @@ class Filings:
         if not data:
             return []
         lists = [data["filings"]["recent"]]
-        rows = self._rows(lists[0], form[1].upper())
+        rows = self._rows(lists[0], kind)
         wanted = lambda r: r["end"] in dates or int(r["end"][:4] or 0) in years
         if (dates or years) and not any(map(wanted, rows)):
             for f in data["filings"].get("files", [])[:3]:
                 if end - time.monotonic() > 1 and any(f["filingFrom"][:4] <= str(y + 1) and f["filingTo"][:4] >= str(y) for y in years | {int(d[:4]) for d in dates}):
-                    rows += self._rows(await self._json("https://data.sec.gov/submissions/" + f["name"], end - time.monotonic()) or {}, form[1].upper())
+                    rows += self._rows(await self._json("https://data.sec.gov/submissions/" + f["name"], end - time.monotonic()) or {}, kind)
         if dates or years:
             # The newest date in the question is the period end; earlier ones are usually the comparison column.
             rows = sorted(filter(wanted, rows), key=lambda r: (r["end"] == max(dates, default=""), r["end"] in dates, r["end"]), reverse=True)
-        return [Hit(f"https://www.sec.gov/Archives/edgar/data/{match[1]}/{r['id'].replace('-', '')}/{r['doc']}",
-                    f"{data.get('name', '')}, Form {form[1].upper()}, period ended {r['end']}", f"The company's own Form {form[1].upper()} for the period ended {r['end']}, from the SEC filing index.", r["filed"]) for r in rows[:2] if r["doc"]]
+        name, folder = data.get("name", ""), lambda r: f"https://www.sec.gov/Archives/edgar/data/{match[1]}/{r['id'].replace('-', '')}/"
+        hits = [Hit(folder(r) + r["doc"], f"{name}, Form {kind}, period ended {r['end']}", f"The company's own Form {kind} for the period ended {r['end']}, from the SEC filing index.", r["filed"]) for r in rows[:2] if r["doc"]]
+        if hits and kind == "10-K" and end - time.monotonic() > 1:
+            if own := await self._report(folder(rows[0]) + rows[0]["id"] + "-index.htm", end - time.monotonic()):
+                hits.insert(0, Hit(own, f"{name}, annual report to shareholders (Exhibit 13 of Form 10-K), period ended {rows[0]['end']}",
+                                   f"The financial statements for the period ended {rows[0]['end']}, filed as Exhibit 13 of the company's Form 10-K.", rows[0]["filed"]))
+        return hits[:3]
+
+    async def _report(self, index: str, seconds: float) -> str | None:
+        """Some companies file their statements beside the 10-K, as Exhibit 13. The filing's own index says so."""
+        try:
+            page = await self.fetcher.get(index, seconds)
+        except Exception:
+            return None
+        m = EXHIBIT.search(page.text) if page.status == 200 else None
+        return "https://www.sec.gov" + m[1].replace("/ix?doc=", "") if m and m[1].startswith("/") else None
 
     @staticmethod
     def _rows(f: dict, form: str) -> list[dict]:

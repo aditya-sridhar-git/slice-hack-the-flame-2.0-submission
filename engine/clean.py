@@ -18,7 +18,7 @@ HEADINGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 HIDE_HARD = re.compile(r"display\s*:\s*none|visibility\s*:\s*(hidden|collapse)", re.I)
 HIDE_TRICK = re.compile(
     r"font-size\s*:\s*0(?:\.\d+)?(?:px|em|rem|pt|%)?\s*(?:;|!|$)|font-size\s*:\s*1px|(?<![-\w])opacity\s*:\s*0(?:\.0\d*)?\s*(?:;|!|$)"
-    r"|color\s*:\s*transparent", re.I)
+    r"|(?<![-\w])color\s*:\s*(?:transparent|rgba\([^)]*[,/]\s*(?:0|0?\.0+|0%)\s*\))", re.I)
 HIDE_AWAY = re.compile(
     r"(?:left|top|right|text-indent)\s*:\s*-\d{3,}|clip-path\s*:\s*inset\(\s*(?:50|100)%|clip\s*:\s*rect\(\s*[01](?:px)?"
     r"|(?:^|;)\s*(?:max-)?(?:height|width)\s*:\s*[01](?:px)?\s*(?:;|$)", re.I)
@@ -143,6 +143,8 @@ def _color(decls: str, prop: str) -> str | None:
     if h := re.search(r"#([0-9a-f]{3,8})\b", v):
         h = h.group(1)
         return "".join(c * 2 for c in h[:3]) if len(h) in (3, 4) else h[:6]
+    if re.search(r"rgba\([^)]*[,/]\s*(?:0|0?\.0+|0%)\s*\)", v):  # Fully see-through: whatever is behind it shows.
+        return None
     if rgb := re.search(r"rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)", v):
         return "".join(f"{min(int(c), 255):02x}" for c in rgb.groups())
     return None
@@ -253,6 +255,8 @@ def table_rows(table: LexborNode) -> list[list[str]]:
     """Rows of a table with row and column spans filled in."""
     grid: list[list[str]] = []
     carry: dict[int, tuple[int, str]] = {}
+    for code in table.css("style, script"):  # Some sites put styling inside cells.
+        code.decompose()
     for tr in table.css("tr"):
         row, col = [], 0
 

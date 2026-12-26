@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from email.utils import parsedate_to_datetime
-from urllib.parse import parse_qsl, quote_plus, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, quote_plus, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
 
@@ -85,6 +85,27 @@ def tidy(url: str) -> str:
     p = urlsplit(url)
     query = "&".join(x for x in p.query.split("&") if x and not re.match(r"(?:utm_\w+|utm|gclid|fbclid|refe?r?(?:rer)?)=", x, re.I))
     return urlunsplit((p.scheme, p.netloc, p.path, query, p.fragment if p.fragment[:1] in ("/", "!") else ""))
+
+
+def original_address(url: str) -> str:
+    """The live article behind a mirror or an alternative address of the encyclopedia, so one page is not listed three times."""
+    p = urlsplit(url)
+    host = p.netloc.lower()
+    lang = re.match(r"([a-z]{2,3})\.(?:m\.)?wikipedia(?:\.org$|-on-ipfs\.org$)", host)
+    if not lang:
+        return url
+    name = p.path.removeprefix("/wiki/") if p.path.startswith("/wiki/") else dict(parse_qsl(p.query)).get("title", "") if p.path.startswith("/w/index.php") else ""
+    return f"https://{lang[1]}.wikipedia.org/wiki/{quote(unquote(name).replace(' ', '_'), safe=chr(39) + '/:(),_-.!*')}" if name else url
+
+
+_LANGUAGE = re.compile(r"/(?:ar|bg|cs|da|de|el|es|fa|fi|fr|he|hi|hu|id|it|ja|ko|nl|no|pl|pt|ro|ru|sv|th|tr|uk|vi|zh)(?:[-_][a-z]{2,4})?(?=/)", re.I)
+
+
+def english_edition(url: str) -> str | None:
+    """The English address of a page that is served per language: docs.example.org/fr/setup -> docs.example.org/en/setup."""
+    p = urlsplit(url)
+    m = _LANGUAGE.match(p.path)
+    return urlunsplit((p.scheme, p.netloc, "/en" + p.path[m.end():], p.query, "")) if m else None
 
 
 def same_owner(a: str, b: str) -> bool:

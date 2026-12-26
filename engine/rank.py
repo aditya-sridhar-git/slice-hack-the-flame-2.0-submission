@@ -41,6 +41,53 @@ def keyword_rank(query: str, texts: list[str], titles: list[str] | None = None) 
         db.close()
 
 
+def _stem(w: str) -> str:
+    return w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
+
+
+# Words about the shape of the answer, which no table repeats.
+_FORM = {"country", "countri", "row", "column", "table", "overall", "figure", "amount", "number", "count", "all", "list", "value", "absolute", "official"}
+
+
+def named_tables(query: str, tables: list[tuple[int, str, str]], page: str = "") -> list[int]:
+    """Tables the question asks for by name ("Consolidated Balance Sheet", "medal table") that hold the rows it asks about.
+
+    Given (number, title, content). At most two, the second only for rows the first lacks. Empty when nothing fits clearly."""
+    line = [_stem(w) for w in terms(query)]
+    years = set(re.findall(r"(?:19|20)\d\d\b", query))
+    asked, best, common = set(line), [], {_stem(w) for w in terms(page)}
+    for i, title, content in tables:
+        name = [_stem(w) for w in terms(title)]
+        run = max((n for n in range(1, len(line) + 1) for a in range(len(line) - n + 1) if any(name[b:b + n] == line[a:a + n] for b in range(len(name) - n + 1))), default=0)
+        rows = {w for w in asked - set(name) - _FORM if not w.isdigit()}
+        held = rows & {_stem(w) for w in terms(content.split("\n\n", 1)[-1])}
+        # "Final standings" says more than the page's own name, which every table on the page carries.
+        special = len({w for w in name if w in asked and w not in common and not w.isdigit()})
+        if not special and "| --- | --- | --- |" not in content:  # A page's two-column info box is named after the page, not after the question.
+            continue
+        if run >= 2 or special >= 2:
+            # Rows named in full ("total current assets") count most, then a title without other subjects in it:
+            # "Fair value of derivatives in the balance sheet" is not the balance sheet.
+            body = " ".join(_stem(w) for w in re.findall(r"[a-z0-9]+", content.split("\n\n", 1)[-1].lower()))
+            pairs = sum(f" {a} {b} " in f" {body} " for a, b in zip(line, line[1:]) if {a, b} & rows)
+            other = len({w for w in name if w not in asked and w not in common})
+            # A restated table for another year has the same name and rows, so the year asked for comes first.
+            dated = len(years & set(re.findall(r"\b(?:19|20)\d\d\b", title + " " + content)))
+            best.append(((dated, special, pairs, len(held), -other, run), len(held), -i, held, rows))
+    if not best:
+        return []
+    best.sort(key=lambda b: b[:3], reverse=True)
+    run, n, i, held, rows = best[0]
+    if not held or n < 0.4 * len(rows) and not (run[1] >= 2 and n):
+        return []
+    more = max((b for b in best[1:] if tables_title(tables, -b[2]) == tables_title(tables, -i)), key=lambda b: len(b[3] - held), default=None)
+    return [-i] + ([-more[2]] if more and more[3] - held else [])
+
+
+def tables_title(tables: list[tuple[int, str, str]], number: int) -> str:
+    return next(t for i, t, _ in tables if i == number)
+
+
 def vector_rank(query: list[float], vectors: dict[int, list[float]]) -> list[int]:
     if not vectors:
         return []

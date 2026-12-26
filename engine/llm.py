@@ -40,21 +40,22 @@ class Gemini:
         if status in (401, 403) or (status == 400 and "api key" in message.lower()):
             self.rest[(key, "*")] = float("inf")
         elif status == 429:
-            # A used-up daily allowance stays used up: Google says how long, so the key is not tried again before then.
-            wait = re.search(r'"retryDelay":\s*"(\d+)', message) if "PerDay" in message else None
-            self.rest[(key, model)] = now + max(45, int(wait[1]) if wait else 0)
+            # Google says how long to wait: seconds for the limit per minute, hours for a used-up daily allowance.
+            wait = re.search(r'"retryDelay":\s*"(\d+)', message)
+            self.rest[(key, model)] = now + (int(wait[1]) + 1 if wait else 45)
         elif status == 404:  # Unknown model: the same on every key.
             for k in range(len(self.keys)):
                 self.rest[(k, model)] = float("inf")
         else:  # Overloaded or hanging. Rest this pair only and prefer other models for a while.
-            self.rest[(key, model)] = now + 20
+            self.rest[(key, model)] = now + (5 if status == 503 else 20)  # An overloaded model often answers again seconds later.
             self.speed[model] = self.speed.get(model, 4) + 4
-        log.warning("Gemini key %d with %s failed (%s); moving on", key + 1, model, status or "timeout")
+        log.warning("Gemini key %d with %s failed (%s); resting it %.0f s", key + 1, model, status or "timeout", self.rest.get((key, model), now) - now)
 
     async def _call(self, models: list[str], verb: str, body: dict, seconds: float) -> dict:
         deadline = time.monotonic() + seconds
         tried: set[tuple[int, str]] = set()
         running: set[asyncio.Task] = set()
+        busy: dict[asyncio.Task, str] = {}
 
         async def attempt(key: int, model: str, limit: float) -> dict | None:
             started = time.monotonic()
@@ -64,7 +65,11 @@ class Gemini:
             except (TimeoutError, httpx.HTTPError):
                 if limit >= self.attempt_seconds:  # Only blame the model if it had a full attempt.
                     self._bench(key, model, 0, "")
+                self.speed[model] = max(self.speed.get(model, 0), time.monotonic() - started)
                 return None
+            except asyncio.CancelledError:  # Another model was faster: remember how long this one had already taken.
+                self.speed[model] = max(self.speed.get(model, 0), time.monotonic() - started)
+                raise
             if r.status_code == 200:
                 took = time.monotonic() - started
                 self.speed[model] = 0.7 * self.speed.get(model, took) + 0.3 * took
@@ -75,12 +80,25 @@ class Gemini:
         try:
             while self.keys:
                 left = deadline - time.monotonic()
-                combo = next((c for c in self._combos(models) if c not in tried), None) if len(running) < 3 else None
-                if left < 0.2 or (combo is None and not running):
+                # When a model hangs it hangs on every key, so what starts beside it is another model.
+                waiting_on = [busy[t] for t in running]
+                combo = next((c for c in self._combos(models) if c not in tried and c[1] not in waiting_on), None) if len(running) < 3 else None
+                if left < 0.2:
                     break
+                if combo is None and not running:
+                    # Every key is resting. If one is back soon enough to still answer, wait for it instead of giving up.
+                    back = min((max(self.rest.get((k, m), 0), self.rest.get((k, "*"), 0)) for m in models for k in range(len(self.keys))), default=float("inf"))
+                    pause = max(0.05, back - time.monotonic())
+                    if pause > left - 1:
+                        break
+                    await asyncio.sleep(pause)
+                    tried.clear()
+                    continue
                 if combo:
                     tried.add(combo)
-                    running.add(asyncio.create_task(attempt(*combo, min(left, self.attempt_seconds))))
+                    task = asyncio.create_task(attempt(*combo, min(left, self.attempt_seconds)))
+                    busy[task] = combo[1]
+                    running.add(task)
                 # A slow answer is not waited for: another key and model starts alongside it.
                 done, running = await asyncio.wait(running, timeout=min(left, self.hedge_seconds if len(running) < 3 else left), return_when=asyncio.FIRST_COMPLETED)
                 for t in done:
@@ -101,10 +119,10 @@ class Gemini:
         except (KeyError, IndexError, ValueError, TypeError):
             raise LLMUnavailable("Gemini sent an unreadable answer.") from None
 
-    async def embed(self, texts: list[str], kind: str, seconds: float) -> list[list[float]]:
+    async def embed(self, texts: list[str], kinds: list[str], seconds: float) -> list[list[float]]:
         if not texts:
             return []
-        reqs = [{"model": f"models/{EMBED_MODEL}", "content": {"parts": [{"text": t[:6000]}]}, "taskType": kind, "outputDimensionality": DIM} for t in texts]
+        reqs = [{"model": f"models/{EMBED_MODEL}", "content": {"parts": [{"text": t[:6000]}]}, "taskType": kind, "outputDimensionality": DIM} for t, kind in zip(texts, kinds)]
         data = await self._call([EMBED_MODEL], "batchEmbedContents", {"requests": reqs}, seconds)
         try:
             return [e["values"] for e in data["embeddings"]]

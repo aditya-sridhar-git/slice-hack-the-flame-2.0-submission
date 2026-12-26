@@ -14,7 +14,7 @@ async def test_every_listed_slice_opens_as_listed():
     e = engine({U: page("".join(f"<h2>Part {i}</h2><p>Limit {i} applies. {LONG}</p>" for i in range(8)))})
     for s in (await e.inspect(ask()))["outline"]:
         got = await e.open(op(s["slice_id"]))
-        assert got["slice_id"] == s["slice_id"] and got["kind"] == s["kind"] and s["title"].split(":")[0] in got["content"]
+        assert got["slice_id"] == s["slice_id"] and got["kind"] == s["kind"] and s["title"].removeprefix("Best passages: ").split(";")[0].split(":")[0] in got["content"]
 
 
 async def test_unknown_slice_is_not_found():
@@ -76,7 +76,7 @@ async def test_a_table_from_another_section_or_a_huge_one_is_not_added():
     from .helpers import FakeLLM
     rows = "".join(f"<tr><td>Item number {i} of a long price list<td>{i}</tr>" for i in range(80))
     for middle in ("<h2>Other</h2><table><tr><th>A<th>B</tr><tr><td>stray<td>1</tr></table>", f"<table><tr><th>A<th>stray</tr>{rows}</table>"):
-        body = f"<h2>Usage</h2><p>Usage is billed monthly. {LONG}</p>{middle}" + "".join(f"<h2>Part {i}</h2><p>{LONG}</p>" for i in range(4))
+        body = f"<h2>About</h2><p>{LONG}</p><h2>Usage</h2><p>Usage is billed monthly. {LONG}</p>{middle}" + "".join(f"<h2>Part {i}</h2><p>{LONG}</p>" for i in range(4))
         e = engine({U: page(body)}, llm=FakeLLM(lambda p: {"best": [int(x.split("]")[0]) for x in p.split("\n\n[")[1:] if "Usage is billed" in x]}))
         got = await e.open(op((await e.inspect(ask("cost")))["outline"][0]["slice_id"]))
         assert "Usage is billed" in got["content"] and "stray" not in got["content"]
@@ -89,3 +89,10 @@ async def test_vectors_are_only_asked_for_when_a_page_has_more_passages_than_gem
         e = engine({U: page("".join(f"<h2>Part {i}</h2><p>Text {i}. {LONG}</p>" for i in range(parts)))}, llm=FakeLLM(lambda p: {"best": [0]}, lambda t: asked.append(t) or [1.0, 0.0]))
         await e.inspect(ask("text"))
         assert bool(asked) == used
+
+
+async def test_without_gemini_the_best_passages_come_together_and_not_a_bare_heading():
+    body = f"<h2>Upload limits</h2><p>See below.</p><h2>Quotas</h2><p>Uploads are capped at 100 a minute. {LONG}</p>" + "".join(f"<h2>Part {i}</h2><p>Other {i}. {LONG}</p>" for i in range(6))
+    e = engine({U: page(body)})
+    first = (await e.inspect(ask("upload limits")))["outline"][0]
+    assert "100 a minute" in (await e.open(op(first["slice_id"])))["content"]
