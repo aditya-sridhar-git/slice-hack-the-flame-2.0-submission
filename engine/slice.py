@@ -126,6 +126,16 @@ def make_slices(blocks: list[Block], page_title: str = "") -> list[Slice]:
                 path.pop()
             path.append((b.level, clip(b.text, 120)))
             continue
+        if b.kind == "table" and any(tokens(c) > TABLE_PART for r in b.rows for c in r):
+            # A table used to lay out a page, with whole articles in its cells, is text and not a table of figures.
+            flush()
+            for piece in (p for r in b.rows for c in dict.fromkeys(r) if c for p in _pieces(c)):
+                if buf and tokens("\n".join([*buf, piece])) > TARGET:
+                    flush()
+                buf_user = b.user
+                buf.append(piece)
+            flush()
+            continue
         if b.kind == "table":
             head, body = _rows(b.rows)
             label = b.text if b.text != "Table" else _caption(buf)

@@ -1,13 +1,18 @@
 # Handoff: where we are and how to continue
 
-Written 26 December 2026, evening. Branch: `aaryan-40`.
+Written 26 December 2026, evening. Branch: `aditya-40`.
 
 ## The short version
 
 - We are building a search engine for AI agents for Hack the Flame 2.0. Theme: "Build a search engine for agents".
 - The engine works end to end. It answers three calls: `find` (which pages), `inspect` (which parts of a page), `open` (the exact text).
 - Best practice score so far: **25 of 40** (run 11), first on the practice board at that time.
-- The code on this branch is newer than run 11: it builds on `aditya-40` with the changes listed under "What changed on `aaryan-40`". It has **not** had a practice run yet.
+- **The code on this branch is exactly what scored 25 of 40 in run 11.** Continue from here.
+- Later work is not in this code, because no practice run has shown that it helps:
+  - Our own changes after run 11 (table for the right year, fewer Gemini requests, backups on another model) are in commit `2c85c81`. See them with `git diff HEAD 2c85c81 -- engine`. They have never had a practice run.
+  - Aaryan's work is on `aaryan-20` and `aaryan-40`. Git lists `aaryan-20` as merged here although its code is not in, so a plain merge will not bring all of it in. Use `git cherry-pick` or copy the files.
+- The leaderboard also shows a 22 of 40 for our team, as a separate entry with 1 practice run. There is no log of it in Aditya's project folder. We think it was `aaryan-40`, but have not confirmed that.
+- Use the same Gemini models as run 11. Put this in `.env`: `GEMINI_MODELS=gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.6-flash,gemini-3-flash-preview,gemini-4-hydrogen,gemini-flash-lite-latest,gemini-3.1-flash-lite-preview,gemini-4-helium`
 - The one-time **final run has not been used**. Only start it when the whole team agrees.
 
 ## Rules we agreed
@@ -27,12 +32,12 @@ Dates: finals open 26 Dec 18:00 IST, deadline 27 Dec 17:00 IST. Our own plan: fe
 Needs Python 3.12+, [uv](https://docs.astral.sh/uv/), Node, and Git Bash on Windows.
 
 ```sh
-git switch aaryan-40
+git switch aditya-40
 uv sync
 cp .env.example .env      # then fill in the keys; get them privately, not through git
 ```
 
-Run the tests (214, no network or keys needed):
+Run the tests (154, no network or keys needed):
 
 ```sh
 .venv/Scripts/python -m pytest -q engine/tests
@@ -100,9 +105,9 @@ Pages and vectors are kept in memory only. Nothing is indexed ahead of time. The
 
 | Task | What we saw | Since then |
 | --- | --- | --- |
-| A1-07 Boeing | Right filing, but the restated 2017 table was opened | Fixed: the year asked for decides between tables |
-| A7-13 Athens, A1-22 Croatia, A1-20 Barcelona, A1-21 Sydney | A page about one country came before the full table, or the page opened at the wrong part | Athens fixed locally; Barcelona and Sydney vary between tries; Croatia still wrong |
-| A1-19 Michigan census | City rankings opened instead of state rankings | The choice between tables is fixed, but the right page often does not come first |
+| A1-07 Boeing | Right filing, but the restated 2017 table was opened | Fixed in `2c85c81`, not here |
+| A7-13 Athens, A1-22 Croatia, A1-20 Barcelona, A1-21 Sydney | A page about one country came before the full table, or the page opened at the wrong part | Athens better in `2c85c81`; Barcelona and Sydney vary between tries; Croatia still wrong |
+| A1-19 Michigan census | City rankings opened instead of state rankings | Table choice improved in `2c85c81`; the right page often does not come first |
 | A1-18 Saskatchewan | Right table first, but two extra pages made the reply too long | Not fixed |
 | A5-07 ACL, A5-12 Go, A5-14 SQLite, B9-1, B9-2, H-MH-04, H-MH-07, H-MH-09 | Not traced fully | Open |
 
@@ -110,30 +115,26 @@ Pages and vectors are kept in memory only. Nothing is indexed ahead of time. The
 
 - **Hidden text:** black text on a see-through background was taken for invisible, which threw away most of Microsoft's filing (8 passages instead of 448). Fixed in `clean.py`.
 - **Tables:** `named_tables` in `rank.py` picks a table asked for by name without using Gemini. Long tables are cut into parts that keep their column names.
-- **Pages:** the English edition of a translated page, the live article behind Wikipedia mirrors, and links named by the question's own words. Question-and-answer test sets are left out of the results.
-- **Fewer Gemini requests:** ranking also chooses the passage in the first page, and the question and passages share one embedding request. In a side-by-side test of 10 searches, 41 requests instead of 55.
-- **Slow models:** a backup request now goes to another model, never to the one that is already hanging.
-- **From `aaryan-20`:** a second download when a page stalls, a time limit on `inspect`, shorter rests after 503, waiting for a key that is back soon, the best four passages together when Gemini gives no order, 40 pages judged on a site search, and clearer wording for "the edition before".
+- **Pages:** the English edition of a translated page, the live article behind Wikipedia mirrors, and links named by the question's own words.
 
-## What changed on `aaryan-40`
+## Compare run 11 with the 22 of 40
 
-- **Gemini requests:** small questions of the same kind that arrive together share one request, identical questions are sent once, vectors are grouped, and all six keys take turns. Models that have actually answered go first; before, used-up and slow models took most requests. 11 version searches went from 62 text requests to 28. The full rehearsal went from 123 text and 27 vector requests to 101 and 7.
-- **Finance tables:** the real statement now beats footnotes and tables of contents that mention it. Right on 19 of 19 checked filings (3 of the first 18 were wrong before), and on all 9 filings found for ten companies not looked at before.
-- **Medal and standings tables:** a page whose table has a row for the subject comes before a page about the subject. Several addresses of one article count as one result.
-- **Versions:** "as of" dates are read by code, and an answer from after that date is asked again. Pages that give the release day come first.
-- **Pages that refuse us:** the text that comes with the Tavily search is used as a fallback, at no extra search cost.
-- **Wikipedia refuses our direct visits** (403, robot policy) on Aaryan's machine. Its policy asks robots for a contact. Set `BOT_CONTACT` in `.env` to a public page to follow it; whether that lifts the block is not tested.
+| Kind of task | Run 11 (25) | Other entry (22) |
+| --- | --- | --- |
+| 1 tables and figures | 6 of 12 | 7 of 12 |
+| 2 legal quotes | 6 of 6 | 4 of 6 |
+| 5 newest or previous version | 3 of 6 | 1 of 6 |
+| 7 | 4 of 5 | 4 of 5 |
+| 9 roles | 0 of 2 | 1 of 2 |
+| 10 several steps | 2 of 5 | 1 of 5 |
 
-Checks on 26 December, on Aaryan's machine, with vectors mostly used up: `bench/blind.py` 17 of 18 first (`aditya-40` got 9 in the same conditions; the set was also used to find the finance bug, so it is no longer fully blind), `bench/regression.py` 11 of 12 first, `bench/wording.py` 30 of 30, official local check passed. A private rehearsal of the 40 practice tasks had the right page and passage first for 47 of 52 searches. That is not a benchmark score: it does not judge the final answer.
-
-Still weak: A1-18 Saskatchewan and A1-23 Morocco are wrong; A5-07 ACL, A5-12 Go and one B9-1 role vary between tries.
+The cause is not known yet. It needs that run's `bench/logs/*.jsonl` and `*.txt` files from the computer it ran on.
 
 ## Do this next
 
-1. Test the ACL question with and without the "count back only if" wording in `resolve` (`roles.py`): it got worse in one test after the merge, cause unknown.
-2. Return fewer extra pages when the first one already answers the question.
-3. Use run 12.
-4. **Mind the reset time.** Daily Gemini limits come back at about 13:30 IST on the 27th. Do the final after that, with no heavy testing in between.
+1. Get the log of the 22 of 40 run and compare it task by task with run 11 (`1226-152417`; ask Aditya for the file).
+2. Bring back the changes in `2c85c81` one at a time, starting with the year fix in `named_tables` (`rank.py`), and check each against the searches of run 11.
+3. **Mind the reset time.** Daily Gemini limits come back at about 13:30 IST on the 27th. Do the final after that, with no heavy testing in between.
 
 Known weak spots for the hidden tasks:
 

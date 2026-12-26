@@ -31,11 +31,3 @@ async def test_the_page_and_passage_that_give_the_day_come_first():
     assert (await e.find(FindRequest(contract="agent-search/1", query=q)))["results"][0]["url"] == b
     top = (await e.inspect(InspectRequest(contract="agent-search/1", url=b, query=q)))["outline"][0]
     assert "2024-07-13" in (await e.open(OpenRequest(contract="agent-search/1", url=b, slice_id=top["slice_id"])))["content"]
-
-
-async def test_a_used_up_key_does_not_hide_a_good_model_at_the_start():
-    async def handler(request):
-        return httpx.Response(429 if request.headers["x-goog-api-key"] == "k1" else 200, json={"candidates": []})
-    g = Gemini(["k1", "k2"], ["m"], httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-    await g.warm_up()
-    assert "m" in g.proven

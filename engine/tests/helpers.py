@@ -51,7 +51,7 @@ class FakeLLM:
     def __init__(self, reply=None, vector=None):
         self.reply, self.vector, self.calls = reply, vector, 0
 
-    async def json(self, prompt, schema, seconds, together=False):
+    async def json(self, prompt, schema, seconds):
         self.calls += 1
         if self.reply is None:
             raise LLMUnavailable("off")

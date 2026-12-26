@@ -24,7 +24,6 @@ class Hit:
     title: str = ""
     snippet: str = ""
     date: str | None = None
-    text: str = ""  # The page as the search service read it, up to TEXT_MAX characters.
 
 
 def canonical(url: str) -> str:
@@ -49,22 +48,19 @@ def iso_date(value) -> str | None:
         return None
 
 
-TEXT_MAX = 9_500  # The service cuts pages off soon after this.
-
-
 class Tavily:
     def __init__(self, key: str, client: httpx.AsyncClient | None = None):
         self.key, self.client = key, client or httpx.AsyncClient()
 
     async def search(self, query: str, max_age_days: int | None, seconds: float, domain: str | None = None) -> list[Hit]:
-        body: dict = {"query": query[:390], "max_results": 10, "include_published_date": True, "include_raw_content": "markdown"}
+        body: dict = {"query": query[:390], "max_results": 10, "include_published_date": True}
         if domain:
             body["include_domains"] = [domain]
         if max_age_days:
             body["start_date"] = (date.today() - timedelta(days=max_age_days)).isoformat()
         r = await self.client.post(TAVILY + "search", headers={"Authorization": f"Bearer {self.key}"}, json=body, timeout=seconds)
         r.raise_for_status()
-        return [Hit(x["url"], squash(x.get("title", "")), squash(x.get("content", "")), iso_date(x.get("published_date")), x.get("raw_content") or "") for x in r.json().get("results", [])]
+        return [Hit(x["url"], squash(x.get("title", "")), squash(x.get("content", "")), iso_date(x.get("published_date"))) for x in r.json().get("results", [])]
 
     async def extract(self, url: str, seconds: float) -> str:
         r = await self.client.post(TAVILY + "extract", headers={"Authorization": f"Bearer {self.key}"}, json={"urls": [url]}, timeout=seconds)
@@ -103,6 +99,16 @@ def original_address(url: str) -> str:
 
 
 _LANGUAGE = re.compile(r"/(?:ar|bg|cs|da|de|el|es|fa|fi|fr|he|hi|hu|id|it|ja|ko|nl|no|pl|pt|ro|ru|sv|th|tr|uk|vi|zh)(?:[-_][a-z]{2,4})?(?=/)", re.I)
+
+
+def event_article(query: str) -> str | None:
+    """The encyclopedia article on an event the question names with its year: "2014 FIFA World Cup", or "FIFA World Cup 2014"."""
+    word = r"[A-Z][\w'-]*"
+    m = re.search(rf"\b((?:18|19|20)\d\d)((?: {word}){{2,6}})", query) or re.search(rf"((?:\b{word} ){{2,6}})((?:18|19|20)\d\d)\b", query)
+    if not m:
+        return None
+    year, name = (m[1], m[2]) if m[1][0].isdigit() else (m[2], m[1])
+    return f"https://en.wikipedia.org/wiki/{quote('_'.join([year, *name.split()]))}"
 
 
 def english_edition(url: str) -> str | None:

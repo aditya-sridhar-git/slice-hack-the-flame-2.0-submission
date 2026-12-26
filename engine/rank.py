@@ -113,80 +113,58 @@ def named_tables(query: str, tables: list[tuple[int, str, str]], page: str = "")
     return [-i] + ([-more[2]] if more and more[3] - held else [])
 
 
-_CALLED = re.compile(r"\b(\w+)\s+(standings|rankings?|table|tally|leaderboard)\b", re.I)
-# "population by province and territory", but not "designed by" or "by the".
-_BY = re.compile(r"\b(?!\w+(?:ed|en|wn)\b)([a-z]\w{2,})\s+by\s+(?!the\b|an?\b)([a-z]\w+)(?:\s+(?:and|or)\s+[a-z]\w+)?\b")
+_CALLED = re.compile(r"\b(\w+)\s+(standings?|rankings?|table|tally|leaderboard)\b", re.I)
+_SAME = {"standing", "ranking", "table", "tally", "leaderboard", "classification"}  # Different words for one kind of table.
 
 
-def called_table(query: str) -> re.Match | None:
-    """The words with which a question names a table that lists many subjects."""
-    return _CALLED.search(query) or _BY.search(query)
+def subject_tables(query: str, tables: list[tuple[int, str, str]], page: str = "") -> list[int]:
+    """The table with a row of figures for each subject of the question: the medal table with a line for Norway in it,
+    not a page about Norway, whose tables list only its own sports and years.
 
-
-def whole_table(query: str) -> str:
-    """The question without the one row it asks about: a search with "Norway" in it finds pages on Norway, not the table of all countries."""
-    if not (m := called_table(query)):
-        return query
-    start = query[:m.end()].strip()
+    More than one number means parts of one long table. Judged by the rows, since "final standings" may be headed "Tournament ranking"."""
     years = set(re.findall(r"\b(?:19|20)\d\d\b", query))
-    return start if len(terms(start)) >= 4 and years & set(re.findall(r"\b(?:19|20)\d\d\b", start)) else query
-
-
-def flat_table(query: str, sections: list[tuple[int, str, str]], page: str = "") -> int | None:
-    """The same as subject_table for a table that reached us as plain lines: "6 Norway 1,098 1,033 +65"."""
-    if not (m := called_table(query)):
-        return None
-    years = set(re.findall(r"\b(?:19|20)\d\d\b", query))
-    kind = {_stem(w) for w in terms(m[0])}
+    called = _CALLED.search(query)
+    counted = re.search(r"\b(medals?|goals?)\b", query, re.I)
+    if not called and not (counted and years):
+        return []
+    asked = {_stem(w) for w in terms(query)}
+    kind = {_stem(w) for w in terms(called[0])} if called else {"medal"} if counted[1].lower().startswith("medal") else {"standing"}
     names = {_stem(w) for w in terms(" ".join(re.findall(r"\b[A-Z][\w'-]+", query)))}
-    for i, title, content in sections:
-        lines = content.split("\n")
-        rows = [n for n, l in enumerate(lines) if re.match(r"\W*(?:\d{1,3}\s+)?[A-Z][^\d|]{2,40}(?:\s[+\-\u2212]?\d[\d,.]*%?){3,}\s*$", l)]
-        if len(rows) < 4:
+    fits: dict[str, list[tuple[int, set[str]]]] = {}
+    score: dict[str, tuple] = {}
+    for i, title, content in tables:
+        about = {_stem(w) for w in terms(f"{page} {title}")}
+        if years and not years & set(re.findall(r"\b(?:19|20)\d\d\b", f"{page} {title}")):
             continue
-        about = f"{page} {title} {' '.join(lines[max(0, rows[0] - 6):rows[0]])}"
-        if years and not years & set(re.findall(r"\b(?:19|20)\d\d\b", about)) or not kind <= {_stem(w) for w in terms(about)}:
+        said = (about | _SAME) if about & _SAME else about
+        if not kind - {"final", "overall", "full"} <= said:
             continue
-        subjects = names - {_stem(w) for w in terms(f"{page} {title}")}
-        if any(subjects & {_stem(w) for w in terms(lines[n])} for n in rows):
-            return i
-    return None
-
-
-def subject_rows(query: str, title: str, content: str, page: str = "") -> list[int]:
-    """Line numbers of the rows about the subjects of the question: Japan and Spain in a medal table of eighty countries."""
-    names = {_stem(w) for w in terms(" ".join(re.findall(r"\b[A-Z][\w'-]+", query)))} - {_stem(w) for w in terms(f"{page} {title}")}
-    rows = []
-    for n, line in enumerate(content.split("\n")):
-        cells = [c.strip() for c in line.strip("| ").split("|")]
-        if len(cells) >= 4 and names & {_stem(w) for c in cells[:3] for w in terms(c)} and sum(bool(re.match(r"[+\-\u2212]?\d", c)) for c in cells) >= 3:
-            rows.append(n)
-    return rows
-
-
-def subject_table(query: str, tables: list[tuple[int, str, str]], page: str = "") -> int | None:
-    """The table named in the question that has a row for its subject: the medal table with a line for Norway in it,
-    not a page about Norway, whose tables list only its own sports and years."""
-    years = set(re.findall(r"\b(?:19|20)\d\d\b", query))
-    called = called_table(query)
-    if not called:
-        return None
-    kind = {_stem(w) for w in terms(called[0])}  # "final standings" is not met by a group's standings
-    names = {_stem(w) for w in terms(" ".join(re.findall(r"\b[A-Z][\w'-]+", query)))}
-    for i in named_tables(query, tables, page):
-        _, title, content = next(t for t in tables if t[0] == i)
-        about = f"{page} {title}"
-        if years and not years & set(re.findall(r"\b(?:19|20)\d\d\b", about)):
+        if re.search(r"\bgroups?\b", title, re.I) and "group" not in asked:  # One group's table does not count the later rounds.
             continue
-        if not kind <= {_stem(w) for w in terms(about)}:
-            continue
-        subjects = names - {_stem(w) for w in terms(about)}
+        subjects, held = names - about, set()
         for line in content.split("\n"):
             cells = [c.strip() for c in line.strip("| ").split("|")]
             labels = {_stem(w) for c in cells[:3] for w in terms(c)}
-            if len(cells) >= 4 and subjects & labels and sum(bool(re.match(r"[+\-\u2212]?\d", c)) for c in cells) >= 3:
-                return i
-    return None
+            if len(cells) >= 4 and sum(bool(re.match(r"[+\-\u2212]?\s?\d", c)) for c in cells) >= 3:
+                held |= subjects & labels
+        if held:
+            other = len({w for w in terms(title) if len(w) > 1 and not w.isdigit() and _stem(w) not in asked | _SAME | {_stem(x) for x in terms(page)}})
+            fits.setdefault(title, []).append((i, held))
+            score[title] = min(score.get(title, (99,)), (not kind <= {_stem(w) for w in terms(title)}, other))
+    if not fits:
+        return []
+    most = max(len(set().union(*(h for _, h in parts))) for parts in fits.values())
+    best = min((t for t, parts in fits.items() if len(set().union(*(h for _, h in parts))) == most), key=lambda t: score[t])
+    out, seen = [], set()
+    for i, held in fits[best]:
+        if held - seen:
+            out.append(i)
+            seen |= held
+    return out[:3]
+
+
+def subject_table(query: str, tables: list[tuple[int, str, str]], page: str = "") -> int | None:
+    return next(iter(subject_tables(query, tables, page)), None)
 
 
 _DAY = rf"(?:\b(?:19|20)\d\d-\d\d-\d\d\b|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH},?\s+(?:19|20)\d\d\b|\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+(?:19|20)\d\d\b)"
@@ -201,6 +179,49 @@ def states_date_of(version: str, text: str) -> bool:
     v = rf"(?<![\d.]){re.escape(version)}{'' if version.count('.') > 1 else '(?:[.]0)?'}(?![.]?\d)"
     gap = r"(?:(?!\d+[.]\d+)[^\n])"  # A date behind another number belongs to that one: "1.24 | latest 1.24.11 | 2026-02-03".
     return bool(re.search(rf"(?:{v}{gap}{{0,60}}(?:\n{gap}{{0,60}}){{0,4}}?{_DAY}|{_DAY}[ \t|:\u2013\u2014-]{{1,8}}(?:[A-Za-z]+[ \t]?){{0,2}}{v})", text, re.I))
+
+
+# These questions need more of the table than the rows they name.
+_WHOLE = re.compile(r"\b(?:all|each|every|list|top|most|least|highest|lowest|largest|smallest|biggest|how many (?:countries|nations|teams|states|companies)|compare\w*|rank(?:ed|ing)?|total number)\b", re.I)
+
+
+def rows_asked(query: str, title: str, content: str) -> list[int]:
+    """The lines of a table that the question names, by their number below the column names. Empty when that is not clear.
+
+    Every word of the question that the table's row names hold must be covered; otherwise the whole table is the safer answer."""
+    if _WHOLE.search(query):
+        return []
+    lines = content.split("\n")
+    top = next((n for n, l in enumerate(lines) if re.match(r"\|(?: --- \|)+", l)), None)
+    if top is None:
+        return []
+    asked = {_stem(w) for w in terms(query)} - {_stem(w) for w in terms(title)} - _FORM - {_stem(w) for w in terms(lines[top - 1])}
+    asked = {w for w in asked if not w.isdigit() and not _WHEN.fullmatch(w)}
+    cells = [[c.strip() for c in l.strip().strip("|").split("|")] for l in lines[top + 1:]]
+    figure = lambda c: bool(re.search(r"\d", c)) and not re.search(r"[a-z]{3}", c, re.I) and not re.fullmatch(r"(?:19|20)\d\d", c)  # A year is a column name.
+    names, data = [], []
+    for row in cells:
+        label = next((c for c in row if re.search(r"[a-z]{2}", c, re.I)), "")
+        names.append({_stem(w) for w in terms(re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", label))})
+        data.append(any(figure(c) for c in row))
+    full = [n for n, name in enumerate(names) if data[n] and name & asked and name - {"net", "total"} <= asked and name <= {_stem(w) for w in terms(query)} | {"net"}]
+    # "Total assets" is not asked for by "total current assets": a row inside another named row counts only if the question says it by itself.
+    said = " ".join(_stem(w) for w in re.findall(r"[a-z0-9]+", query.lower()))
+    spoken = lambda n: " ".join(_stem(w) for w in re.findall(r"[a-z0-9]+", re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", next(c for c in cells[n] if re.search(r"[a-z]{2}", c, re.I))).lower()))
+    full = [n for n in full if not any(names[n] < names[m] for m in full) or f" {spoken(n)} " in f" {said} "]
+    if not full:
+        return []
+    chosen, there = set(full), asked & set().union(*(names[n] for n in range(len(names)) if data[n]))
+    if there - set().union(*(names[n] for n in full)) or len(chosen) > 8:
+        return []
+    first = next((n for n, name in enumerate(names) if data[n] and name), 0)
+    if first <= 4:  # Dates and units often take up the first lines of the table itself.
+        chosen |= set(range(first))
+    for n in full:  # The heading right above a row says what it belongs to.
+        above = next((m for m in range(n - 1, max(-1, n - 25), -1) if names[m] and not data[m]), None)
+        if above is not None:
+            chosen.add(above)
+    return sorted(chosen)
 
 
 def tables_title(tables: list[tuple[int, str, str]], number: int) -> str:
@@ -227,3 +248,17 @@ def merge(*rankings: list[int], k: int = 20) -> dict[int, float]:
         for place, i in enumerate(ranking):
             scores[i] = scores.get(i, 0) + 1 / (k + place)
     return scores
+
+
+_DAY = rf"(?:\b(?:19|20)\d\d-\d\d-\d\d\b|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH},?\s+(?:19|20)\d\d\b|\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+(?:19|20)\d\d\b)"
+
+
+def versions(text: str) -> list[str]:
+    return list(dict.fromkeys(re.findall(r"(?<![\d.])\d+\.\d+(?:\.\d+)?(?![\d.]*\d)", text)))
+
+
+def states_date_of(version: str, text: str) -> bool:
+    """Whether a text gives the day a version came out: "Go 1.23 is released, 13 August 2024", "3.49.0 | 2025-02-06"."""
+    v = rf"(?<![\d.]){re.escape(version)}{'' if version.count('.') > 1 else '(?:[.]0)?'}(?![.]?\d)"
+    gap = r"(?:(?!\d+[.]\d+)[^\n])"  # A date behind another number belongs to that one: "1.24 | latest 1.24.11 | 2026-02-03".
+    return bool(re.search(rf"(?:{v}{gap}{{0,60}}(?:\n{gap}{{0,60}}){{0,4}}?{_DAY}|{_DAY}[ \t|:\u2013\u2014-]{{1,8}}(?:[A-Za-z]+[ \t]?){{0,2}}{v})", text, re.I))

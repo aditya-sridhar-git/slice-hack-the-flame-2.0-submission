@@ -104,7 +104,7 @@ async def test_meaning_finds_a_slice_that_shares_no_words():
     llm = FakeLLM(vector=lambda t: [1.0, 0.0] if "cost" in t or "fee" in t else [0.0, 1.0])
     e = engine({"https://a.example/": page(f"<h2>One</h2><p>{LONG}</p><h2>Zero</h2><p>{LONG}</p><h2>Three</h2><p>Hours.</p><h2>Two</h2><p>The fee is 5 dollars.</p>")}, llm=llm)
     got = await e.inspect(InspectRequest(contract="agent-search/1", url="https://a.example/", query="cost"))
-    assert "Two" in got["outline"][0]["title"] and got["outline"][1]["title"] == "Two"  # A bundle, then the passages, best first.
+    assert got["outline"][0]["title"] == "Two"
 
 
 async def test_inspect_remembers_the_role_that_found_the_page():
@@ -171,27 +171,3 @@ def test_the_same_address_for_another_year():
     urls = ["https://papers.example/2026.conf-long.0.pdf", "https://news.example/2026/07/02/conf", "https://a.example/about"]
     assert other_editions(urls, "ExampleConf 2025 proceedings") == ["https://papers.example/2025.conf-long.0.pdf"]
     assert other_editions(urls, "no year") == []
-
-
-async def test_ranking_also_chooses_the_passage_so_inspect_asks_nothing_more():
-    from engine.contracts import InspectRequest, OpenRequest
-    url = "https://bridge.example/"
-    body = "".join(f"<h2>Part {i}</h2><p>Bridge notes {i}. {LONG}</p>" for i in range(5)) + f"<h2>Toll</h2><p>The bridge toll is nine dollars. {LONG}</p>"
-
-    def reply_with(passages):
-        def reply(prompt):
-            if "<<<RESULTS" not in prompt or "Rank search results" not in prompt:
-                return {"best": [0]}
-            shown = prompt.split("Passages:\n")[1].split("\n---\n")
-            right = next(i + 1 for i, p in enumerate(shown) if "nine dollars" in p)
-            return {"order": [{"id": "R0", "why": "Fits."}], "passages": [right] if passages else []}
-        return FakeLLM(reply)
-    for passages, extra in ((True, 0), (False, 1)):
-        llm = reply_with(passages)
-        e = engine({url: page(body)}, {"*": [url]}, llm)
-        await e.find(req("bridge toll"))
-        before = llm.calls
-        seen = await e.inspect(InspectRequest(contract="agent-search/1", url=url, query="bridge toll"))
-        assert llm.calls - before == extra
-        got = await e.open(OpenRequest(contract="agent-search/1", url=url, slice_id=seen["outline"][0]["slice_id"]))
-        assert ("nine dollars" in got["content"]) == passages

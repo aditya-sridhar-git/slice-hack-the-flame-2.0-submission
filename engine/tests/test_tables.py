@@ -97,12 +97,6 @@ def test_the_ranking_asked_for_beats_another_ranking_on_the_page():
     assert named_tables("2010 census state rankings Michigan population", t, "2010 census")[0] == 2
 
 
-def test_test_sets_are_recognised_and_ordinary_help_pages_are_not():
-    from engine.service import is_answer_key
-    assert is_answer_key('{"question": "a", "answer": "b"}\n' * 3) and is_answer_key("Q1. Expected answer: 5. " * 3)
-    assert not is_answer_key("Frequently asked questions. Question: how long? Answer: two days. " * 5)
-
-
 def test_a_footnote_that_mentions_the_statement_is_not_the_statement():
     from engine.rank import named_tables
     t = [(1, "Allowance for doubtful accounts included in our consolidated balance sheets", "x\n\n| June 30, | 2021 | 2020 |\n| --- | --- | --- |\n| Total | 798 | 816 |"),
