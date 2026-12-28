@@ -4,6 +4,8 @@
 
 Built by team **opus-magnum** for the TryProduck **"Search for Agents"** track at **Hack the Flame 2.0**.
 
+**Shortlisted into the top 7 at Hack the Flame 2.0.**
+
 **[Try the live app](https://slice-hack-the-flame-20.vercel.app)** · **[Watch the demo video](https://drive.google.com/drive/folders/1peFCJiauokkNcy67j3NJTxHy0rS4ZbeB?usp=sharing)**
 
 | 54 of 55 | 63 tokens, not 7,026 | 298 |
